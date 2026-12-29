@@ -252,7 +252,8 @@ static void style(struct nk_context *ctx, bool image)
     for (int i = 0; i < NK_COLOR_COUNT; i++) t[i] = nkc(k->button);
     t[NK_COLOR_TEXT] = nkc(k->text);
     t[NK_COLOR_WINDOW] = image ? none : nkc(k->background);
-    t[NK_COLOR_BORDER] = t[NK_COLOR_TOGGLE] = nkc(k->border);
+    t[NK_COLOR_BORDER] = nkc(k->border);
+    t[NK_COLOR_TOGGLE] = nkc(k->button_hover);
     t[NK_COLOR_BUTTON_HOVER] = t[NK_COLOR_TOGGLE_HOVER] = nkc(k->button_hover);
     t[NK_COLOR_BUTTON_ACTIVE] = t[NK_COLOR_SELECT_ACTIVE] = nkc(k->button_active);
     t[NK_COLOR_TOGGLE_CURSOR] = t[NK_COLOR_SLIDER_CURSOR] = t[NK_COLOR_SLIDER_CURSOR_HOVER] =
