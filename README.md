@@ -8,10 +8,12 @@ It holds nothing about any one game. Each port brings it in with a small `game.i
 
 - **GE-Proton version**: *Latest* (the default, which follows new releases), the last 10 releases, and **Show older versions** for the rest. Versions already in Steam's `compatibilitytools.d` are used from there.
 - **Install folder**: anywhere the player likes. A folder with other things in it gets one inside for the game. An installed game is moved, saves and all.
-- **Add to Steam**: puts the game in the Steam library, for Game Mode. With a [SteamGridDB](https://www.steamgriddb.com) key, it gets artwork too. Steam has to be restarted to see it.
+- **Desktop shortcut**: starts the game without the launcher's window or Steam, from the desktop and the menu. It uses the GE-Proton that is there and downloads nothing.
+- **Uninstall**: takes the port and its Wine prefix away: what the launcher put in the folder (`launcher-files.txt` there lists it) and what the port makes. Saves, settings, the game's files and the player's own textures and music stay for the next time, and so does anything else in the folder. GE-Proton stays too, as other ports use it.
+- **Steam** page. **Add to Steam** puts the game in the Steam library, for Game Mode. A port can make its own artwork. With a [SteamGridDB](https://www.steamgriddb.com) key, it gets artwork too. Steam has to be restarted to see it. **Remove from Steam** takes the game out again, with the pictures the launcher put there.
 - **Install**, **Play**, **Update**, and a **Log** page. A controller works all of it.
 
-The window steps aside while the game runs, and comes back with the log if the game fails.
+The window steps aside while the game runs, and comes back with the log if the game fails. What Proton leaves running is ended after the game, so that it can be played again. A game that is still running, from another launcher or because it never ended, can be closed from the window.
 
 The launcher needs SDL2, curl, tar and Python 3, and `bsdtar` or `unzip` if there is one. To choose a folder with a dialog it needs `kdialog` or `zenity`.
 
@@ -28,6 +30,7 @@ The port's repository gets a folder, `linux`, with two files. None of the launch
 | `repo`, `asset` | The GitHub repository and the name of the Windows zip in its releases, with `*` for a version in it: `Game-XBERecomp*.zip` |
 | `prerelease` | `1`: pre-releases count as releases |
 | `steamgriddb` | The game's number on SteamGridDB, from its page's address. Left out, it is looked up by `name`, which has to match exactly |
+| `steam_art` | A folder beside `game.ini` with a `make.py`, which makes the Steam artwork on the player's PC, from their own copy of the game. Nobody needs a key then; a player who saves one gets SteamGridDB's instead, and the port's where it has none. It is run as `python3 -I make.py OUT PORT PREFIX` (where the pictures go, the folder the port is in, its Wine prefix; then names, such as `icon`, if only some are wanted) and leaves `portrait.png`, `wide.png`, `hero.png`, `logo.png` and `icon.png`. It ends with 3 if it finds no game |
 | `keep` | Files in the zip that an update leaves alone once they exist |
 | `env` | `KEY=VALUE` for the game; can be repeated. Steam's launch options win over it |
 
@@ -39,11 +42,23 @@ The port's repository gets a folder, `linux`, with two files. None of the launch
 | `background`, `panel`, `border` | The window, the list and log, and the lines around things |
 | `button`, `button_hover`, `button_active`, `button_text`, `button_text_active` | The buttons and tabs |
 | `rounding` | How round the buttons' corners are, in pixels |
-| `font`, `font_size` | A `.ttf` or `.otf`, and its size in pixels (20) |
+| `icon` | A square PNG: the window's icon, and the shortcut's when the port makes none |
+| `font`, `font_size` | A `.ttf` or `.otf`, and its size in pixels (20). With an image, in the image's pixels: the letters grow with the window |
+| `row_height` | How high a row is, in sizes of the font (1.7) |
+| `capitals` | `1`: the words on buttons and tabs in capitals |
 | `image` | A PNG or JPEG that the window is drawn over. It is fitted to the window |
-| `title`, `tabs`, `list`, `main`, `status` | With an image, where each part goes on it: `left top width height`, in the image's pixels |
+| `title`, `tabs`, `list`, `main`, `status` | With an image, where each part goes on it: `left top width height`, in the image's pixels. `title = none` when the image has the name on it |
+| `button_image`, `button_image_lit` | Buttons and tabs, and the one a click or A would press |
+| `bar_image`, `bar_image_lit` | The progress bar, empty and full |
+| `lamp_image`, `lamp_image_lit` | The versions in the list, and the one picked |
+| `field_image` | What a line to type in is drawn over |
+| `needle_image`, `gauge` | A gauge's needle pointing right, the pin in the middle of its picture, and where on the image it turns (a square). It shows how much of a download is done, and stands at full once the port is installed |
 
-`font` and `image` can point elsewhere in the port's repository, such as `../fonts/Eden Mills Bd.otf`: packing copies them.
+The buttons', the bar's and the fields' pictures are fitted to any length: their ends, each as wide as the picture is high, keep their shape.
+
+The font and pictures can be elsewhere in the port's repository, such as `../fonts/Eden Mills Bd.otf`: packing copies them.
+
+The download has the launcher and a folder, `data`, with all the rest. [Gunvalkyrie's](https://github.com/cgpartlow/Gunvalkyrie-XBERecomp/tree/main/linux) theme uses all of this.
 
 **3. The download.** This workflow in the port's repository, `.github/workflows/linux.yml`, makes `<Game>-XBERecomp-Linux.tar.gz` and attaches it to each release as it is published:
 
@@ -75,11 +90,11 @@ In `~/.local/share/xbe-recomp` (or under `$XDG_DATA_HOME`):
 | `proton/`, `umu/` | GE-Proton versions and [umu](https://github.com/Open-Wine-Components/umu-launcher), shared by every port. umu runs Proton without Steam; the system's own is used if it has one |
 | `games/<id>/game` | The port, with its settings and saves, unless the player chose another folder |
 | `games/<id>/prefix` | Its Wine prefix |
-| `games/<id>/launcher` | The copy of the launcher that Steam starts. A newer download brings it up to date when it is opened |
+| `games/<id>/launcher` | The copy of the launcher that Steam and the shortcut start. A newer download brings it up to date when it is opened |
 | `steamgriddb.conf` | The player's SteamGridDB key, readable by them alone, for every port |
-| `games/<id>/launcher.log` | The last run's log |
+| `games/<id>/launcher.log` | The log of that copy's last run. The launcher the player unpacked has its log beside it |
 
-**SteamGridDB** needs a key for every request. Each player gives their own free one: a key in this repository or in a download would be public. Artwork the player already set in Steam is never replaced.
+**SteamGridDB** needs a key for every request. Each player gives their own free one: a key in this repository or in a download would be public. Artwork the player set in Steam is never replaced: `games/<id>/art` has a copy of each picture the launcher put there, and it only replaces those.
 
 **Steam's list** (`shortcuts.vdf`) is kept as `shortcuts.vdf.bak` before it is changed. The account that used Steam last gets the game. Steam as a Flatpak is not supported.
 
@@ -100,7 +115,7 @@ The launcher has nothing to do with the player's game files: the port finds and 
 
 `make` (needs a C compiler and SDL2's headers), then `make test`. The tests need Python 3 and use a stand-in for GitHub and Proton.
 
-Without the window: `launcher [--proton latest|GE-ProtonX-Y] [--folder PATH] --refresh | --install | --play | --add-to-steam`.
+Without the window: `launcher [--proton latest|GE-ProtonX-Y] [--folder PATH] --refresh | --install | --play | --uninstall | --add-to-steam | --remove-from-steam | --create-shortcut | --remove-shortcut | --start`. `--start` is the shortcut's: it plays with what is there, and shows a message if it can't.
 
 ## Credits
 

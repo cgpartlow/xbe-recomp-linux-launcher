@@ -9,7 +9,7 @@ Theme g_theme = {
     .background = { 28, 28, 34, 255 }, .panel = { 20, 20, 26, 255 }, .border = { 60, 60, 70, 255 },
     .button = { 52, 52, 62, 255 }, .button_hover = { 70, 70, 84, 255 }, .button_active = { 200, 140, 20, 255 },
     .button_text = { 225, 225, 230, 255 }, .button_text_active = { 255, 255, 255, 255 },
-    .font_size = 20, .rounding = 6,
+    .font_size = 20, .rounding = 6, .row_height = 1.7f,
 };
 static const char *s_dir;
 
@@ -45,10 +45,14 @@ static void key(const char *k, const char *v)
 #define B(f) if (!strcmp(k, #f)) { box(&t->f, k, v); return; }
     C(text) C(dim) C(accent) C(good) C(bad) C(background) C(panel) C(border)
     C(button) C(button_hover) C(button_active) C(button_text) C(button_text_active)
-    B(title) B(tabs) B(list) B(main) B(status)
-    if (!strcmp(k, "font")) file(t->font, v);
-    else if (!strcmp(k, "image")) file(t->image, v);
+    if (!strcmp(k, "title") && !strcmp(v, "none")) { t->no_title = true; return; }
+    B(title) B(tabs) B(list) B(main) B(status) B(gauge)
+#define F(f) if (!strcmp(k, #f)) { file(t->f, v); return; }
+    F(font) F(icon) F(image) F(button_image) F(button_image_lit) F(bar_image) F(bar_image_lit)
+    F(lamp_image) F(lamp_image_lit) F(needle_image) F(field_image)
+    if (!strcmp(k, "capitals")) t->capitals = atoi(v) != 0;
     else if (!strcmp(k, "font_size")) { float f = (float)atof(v); if (f >= 10 && f <= 60) t->font_size = f; }
+    else if (!strcmp(k, "row_height")) { float f = (float)atof(v); if (f >= 1.2f && f <= 3) t->row_height = f; }
     else if (!strcmp(k, "rounding")) { float f = (float)atof(v); if (f >= 0 && f <= 30) t->rounding = f; }
     else logf_("theme.ini: nothing is called %s", k);
 }

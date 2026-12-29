@@ -28,7 +28,7 @@ void  set_env(const char *k, const char *v);   /* v NULL: removed */
 void  log_init(void);
 /* everything the log shows also goes to this file, a line at a time (a
  * progress line once, as it ends); the last run's file is kept as .old */
-void  log_file_open(const char *path);
+void  log_file_open(const char *path, const char *old);   /* old: where the last one goes */
 void  log_text(const char *s, size_t n);     /* raw program output; \r rewrites the line */
 void  logf_(const char *fmt, ...);           /* one line */
 void  log_clear(void);
@@ -46,6 +46,12 @@ int   run(const char *const *argv, const char *cwd, volatile int *cancel);
 int   run_capture(const char *const *argv, const char *cwd, char *out, size_t cap);
 /* run leaves Steam's overlay and library path in place (for the game, not for tools) */
 extern bool run_keep_overlay;
+/* For the game: once the program run has ended, whether to go on waiting (for one it started in its place). Without it
+ * run waits until all it started have closed its output, which what Proton leaves in the background may never do. */
+extern bool (*run_wait_on)(void);
+/* The running programs of a Wine prefix. exe: only that Windows program; NULL: all. Returns how many, after sending
+ * each sig unless that is 0 */
+int   prefix_programs(const char *prefix, const char *exe, int sig);
 
 /* "key = value" lines; # and ; start a comment */
 void  read_ini(const char *path, void (*cb)(const char *k, const char *v));
