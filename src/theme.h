@@ -12,6 +12,7 @@ typedef struct {
     Colour button, button_hover, button_active, button_text, button_text_active;
     char  font[LPATH];                              /* "": the system's */
     float font_size;
+    char  icon[LPATH];                              /* the window's */
     char  image[LPATH];                             /* a PNG or JPEG the window is drawn over, "" for none */
     Box   title, tabs, list, main, status;          /* on the image, in its pixels; w 0: not given */
     bool  no_title, capitals;                       /* the image has the name already; buttons in capitals */

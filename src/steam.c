@@ -104,8 +104,12 @@ static void put_int(Buf *b, const char *k, uint32_t v)
     put(b, d, 4);
 }
 
-bool steam_add(const char *config, unsigned appid, const char *name, const char *exe, const char *dir, const char *icon)
+/* The list without the game, and with it again if there is a name. found: whether it was there; with only that asked
+ * (look), nothing is written. */
+static bool edit(const char *config, unsigned appid, const char *name, const char *exe, const char *dir, const char *icon,
+                 bool look, bool *found)
 {
+    *found = false;
     char path[LPATH], bak[LPATH + 8], tmp[LPATH + 8], qexe[LPATH + 4], qdir[LPATH + 4], num[16];
     static const char head[] = "\0shortcuts";
     size_t len = 0;
@@ -148,7 +152,7 @@ bool steam_add(const char *config, unsigned appid, const char *name, const char 
                 if (ft == 0 && !strcasecmp(k, "tags")) { tg = (const char *)v; tn = (size_t)(c.p - v); }
             }
             if (!ok) break;
-            if (ours) { options = opt; tags = tg; tags_n = tn; played = pl; continue; }
+            if (ours) { *found = true; options = opt; tags = tg; tags_n = tn; played = pl; continue; }
             snprintf(num, sizeof num, "%d", count++);
             put_key(&o, 0, num);
             put(&o, body, (size_t)(c.p - body));
@@ -158,6 +162,11 @@ bool steam_add(const char *config, unsigned appid, const char *name, const char 
             free(d); free(o.d);
             return false;
         }
+    }
+    if (look || (!name && !*found)) { free(d); free(o.d); return true; }
+    if (!name) {
+        put(&o, "\b\b", 2);                      /* the list, the file */
+        goto write;
     }
     snprintf(num, sizeof num, "%d", count);
     snprintf(qexe, sizeof qexe, "\"%s\"", exe);
@@ -182,6 +191,7 @@ bool steam_add(const char *config, unsigned appid, const char *name, const char 
     put_key(&o, 0, "tags");
     if (tags) put(&o, tags, tags_n); else put(&o, "\b", 1);
     put(&o, "\b\b\b", 3);                        /* the entry, the list, the file */
+write:
     snprintf(bak, sizeof bak, "%s.bak", path);
     snprintf(tmp, sizeof tmp, "%s.new", path);
     bool ok = (!d || write_file(bak, d, len)) && write_file(tmp, o.d, o.n) && move_path(tmp, path);
@@ -189,6 +199,22 @@ bool steam_add(const char *config, unsigned appid, const char *name, const char 
     free(d);
     free(o.d);
     return ok;
+}
+
+bool steam_add(const char *config, unsigned appid, const char *name, const char *exe, const char *dir, const char *icon)
+{
+    bool found;
+    return edit(config, appid, name, exe, dir, icon, false, &found);
+}
+bool steam_remove(const char *config, unsigned appid)
+{
+    bool found;
+    return edit(config, appid, NULL, NULL, NULL, NULL, false, &found);
+}
+bool steam_has(const char *config, unsigned appid)
+{
+    bool found;
+    return edit(config, appid, NULL, NULL, NULL, NULL, true, &found) && found;
 }
 
 bool steam_art(const char *config, unsigned appid, const char *kind, char *out)

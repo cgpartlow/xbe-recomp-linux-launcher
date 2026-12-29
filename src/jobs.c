@@ -13,6 +13,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <signal.h>
 #include <unistd.h>
 
 #define PROTON_REPO "GloriousEggroll/proton-ge-custom"
@@ -27,7 +28,9 @@ static char s_base[LPATH];                    /* where the launcher is */
 static char s_config[LPATH];                  /* where game.ini and theme.ini are */
 static char s_data[LPATH];                    /* shared between games: proton, umu, cache */
 static char s_dir[LPATH], s_install[LPATH], s_prefix[LPATH], s_log[LPATH], s_settings[LPATH];
+static char s_desktop[LPATH];                 /* the player's desktop folder, "" if there is none */
 static int s_pages = 1;
+static bool s_no_net;                         /* only with what is here: the shortcut asks nobody and downloads nothing */
 
 static void lock(void)   { SDL_LockMutex(s_mx); }
 static void unlock(void) { SDL_AtomicAdd(&s_serial, 1); SDL_UnlockMutex(s_mx); }
@@ -81,7 +84,7 @@ float job_progress(void)
 static void game_key(const char *k, const char *v)
 {
 #define KEY(f) if (!strcmp(k, #f)) { snprintf(g_game.f, sizeof g_game.f, "%s", v); return; }
-    KEY(name) KEY(id) KEY(exe) KEY(repo) KEY(asset) KEY(keep) KEY(steamgriddb)
+    KEY(name) KEY(id) KEY(exe) KEY(repo) KEY(asset) KEY(keep) KEY(steamgriddb) KEY(steam_art)
 #undef KEY
     if (!strcmp(k, "prerelease")) g_game.prerelease = atoi(v) != 0;
     if (!strcmp(k, "env") && strchr(v, '=') && g_game.nenv < 32)
@@ -173,7 +176,8 @@ static char *releases(const char *repo, int per_page, int page, bool force, bool
     for (char *c = name + 6; *c; c++) if (*c == '/') *c = '_';
     pjoin(p, s_data, name);
     bool fresh = stat(p, &st) == 0 && time(NULL) - st.st_mtime < 3600 && time(NULL) >= st.st_mtime;
-    if (force || !fresh) {
+    if (s_no_net) { if (offline) *offline = true; }
+    else if (force || !fresh) {
         char got[LPATH + 8];
         snprintf(got, sizeof got, "%s.new", p);
         if (fetch(url, got, 0)) {
@@ -325,6 +329,7 @@ static bool install_proton(const char *tag)
     state_get(st);
     for (int i = 0; i < st->nproton; i++) if (!strcmp(st->proton[i].tag, tag)) p = st->proton[i];
     free(st);
+    if (s_no_net) FAIL("%s has to be downloaded first. Open the launcher and press Play there.", tag);
     if (!p.url[0]) FAIL("%s is not installed and could not be found on GitHub.", tag);
     status("Downloading %s (%.0f MB)", tag, p.size / 1e6);
     pjoin(work, s_data, "work-proton");
@@ -365,6 +370,7 @@ static bool find_umu(char *out)
 static bool install_umu(char *out)
 {
     if (find_umu(out)) return true;
+    if (s_no_net) FAIL("umu has to be downloaded first. Open the launcher and press Play there.");
     char url[512] = "", digest[80] = "", work[LPATH], arc[LPATH], top[LPATH], dest[LPATH];
     double size = 0;
     status("Looking for umu, which runs Proton without Steam");
@@ -423,6 +429,41 @@ static void read_installed(void)
     lock();
     snprintf(s.installed, sizeof s.installed, "%s", v);
     unlock();
+}
+
+/* ---- the game's programs ---- */
+static bool game_open(void) { return prefix_programs(s_prefix, g_game.exe, 0) > 0; }
+void look_for_game(void)
+{
+    bool open = game_open();
+    SDL_LockMutex(s_mx);
+    bool same = s.open == open;
+    SDL_UnlockMutex(s_mx);
+    if (same) return;
+    lock();
+    s.open = open;
+    unlock();
+}
+/* All of the prefix's: asked to end, then made to */
+static void end_programs(void)
+{
+    if (!prefix_programs(s_prefix, NULL, SIGTERM)) return;
+    for (int i = 0; i < 30 && prefix_programs(s_prefix, NULL, 0); i++) SDL_Delay(100);
+    int left = prefix_programs(s_prefix, NULL, SIGKILL);
+    if (left) SDL_Delay(200);
+    logf_("Ended what Proton had left running%s", left ? ", some of it by force" : "");
+}
+/* The game starts itself again now and then (after an update, say): it has ended once it is gone for 3 seconds */
+static Uint32 s_seen, s_looked;
+static bool game_goes_on(void)
+{
+    Uint32 now = SDL_GetTicks();
+    if (!s_seen) s_seen = now;
+    if (now - s_looked > 400) {
+        s_looked = now;
+        if (game_open()) s_seen = now;
+    }
+    return now - s_seen < 3000;
 }
 
 typedef struct { char tag[64], url[512], digest[80]; double size; } Port;
@@ -516,6 +557,19 @@ static void merge_cb(const char *name, bool isdir, void *u)
     }
 }
 
+/* What the launcher put in the folder, by name: all that uninstalling may take away again besides what the port makes */
+#define FILES_LIST "launcher-files.txt"
+static void names_cb(const char *name, bool isdir, void *u) { (void)isdir; fprintf(u, "%s\n", name); }
+static void list_files(const char *from)
+{
+    char p[LPATH];
+    pjoin(p, s_install, FILES_LIST);
+    FILE *f = fopen(p, "a");                     /* with those of the versions before */
+    if (!f) { logf_("Could not write %s", p); return; }
+    list_dir(from, names_cb, f);
+    fclose(f);
+}
+
 static bool install_port(void)
 {
     Port p;
@@ -539,6 +593,7 @@ static bool install_port(void)
     if (!is_file(f)) FAIL("The download has no %s in it.", g_game.exe);
     Merge m = { out, s_install, "", true };
     if (!make_dirs(s_install)) FAIL("%s could not be made.", s_install);
+    list_files(out);
     list_dir(out, merge_cb, &m);
     if (!m.ok) FAIL("Some files of %s could not be replaced. Is it still running?", g_game.name);
     trim_v(p.tag, v, sizeof v);
@@ -623,9 +678,18 @@ static char s_theme_files[16][LPATH];             /* the font, and every picture
 static int s_ntheme;
 static void theme_key(const char *k, const char *v)
 {
-    if (s_ntheme < 16 && (!strcmp(k, "font") || !strcmp(k, "image") || ends(k, "_image") || ends(k, "_image_lit")))
+    if (s_ntheme < 16 && (!strcmp(k, "font") || !strcmp(k, "icon") || !strcmp(k, "image") || ends(k, "_image") || ends(k, "_image_lit")))
         snprintf(s_theme_files[s_ntheme++], LPATH, "%s", v);
 }
+bool makes_art(void)
+{
+    char p[LPATH];
+    if (!plain_name(g_game.steam_art)) return false;
+    pjoin3(p, s_config, g_game.steam_art, "make.py");
+    return is_file(p);
+}
+static char s_icon[LPATH];
+static void icon_key(const char *k, const char *v) { if (!strcmp(k, "icon")) snprintf(s_icon, LPATH, "%s", v); }
 static bool put_copy(const char *src, const char *dir, const char *name)
 {
     char to[LPATH], part[LPATH + 8];
@@ -635,30 +699,82 @@ static bool put_copy(const char *src, const char *dir, const char *name)
     return copy_file(src, part) && move_path(part, to);
 }
 
-/* Steam starts a copy of the launcher kept beside its data: the download it came in may well be deleted */
+static bool s_copied;
+static void art_cb(const char *name, bool isdir, void *u)
+{
+    char from[LPATH], to[LPATH];
+    if (isdir) return;
+    pjoin3(from, s_config, g_game.steam_art, name);
+    pjoin(to, u, g_game.steam_art);
+    s_copied &= make_dirs(to) && put_copy(from, to, name);
+}
+
+static void look_at_steam(void)
+{
+    char config[LPATH];
+    bool here = steam_config_dir(config), in = here && steam_has(config, steam_appid(g_game.id));
+    lock();
+    s.steam = here;
+    s.in_steam = in;
+    unlock();
+}
+
+/* What an older launcher left beside the copy, from when its files weren't in a folder of their own */
+static void tidy_cb(const char *name, bool isdir, void *u)
+{
+    char p[LPATH];
+    (void)isdir;
+    if (!strcmp(name, "launcher") || !strcmp(name, "data")) return;
+    pjoin(p, u, name);
+    remove_tree(p);
+}
+
+/* Steam and the shortcut start a copy of the launcher kept beside its data: the download it came in may well be deleted */
 static bool copy_launcher(char *exe, char *dir)
 {
-    char me[LPATH], p[LPATH];
+    char me[LPATH], p[LPATH], data[LPATH];
     ssize_t n = readlink("/proc/self/exe", me, sizeof me - 1);
     if (n <= 0) return false;
     me[n] = 0;
     pjoin(dir, s_dir, "launcher");
     pjoin(exe, dir, "launcher");
     if (!strcmp(me, exe)) return true;
-    if (!make_dirs(dir) || !put_copy(me, dir, "launcher")) return false;
+    pjoin(data, dir, "data");
+    if (!make_dirs(data)) return false;
     pjoin(p, s_config, "game.ini");
-    if (!put_copy(p, dir, "game.ini")) return false;
+    if (!put_copy(p, data, "game.ini")) return false;
     pjoin(p, s_config, "theme.ini");
     s_ntheme = 0;
     read_ini(p, theme_key);
-    if (!put_copy(p, dir, "theme.ini")) return false;
+    if (!put_copy(p, data, "theme.ini")) return false;
     for (int i = 0; i < s_ntheme; i++) {
         const char *f = s_theme_files[i];
-        if (!*f || strchr(f, '/')) continue;     /* packed ones are beside theme.ini */
+        char to[LPATH], *slash;
+        if (!*f || *f == '/' || strstr(f, "..")) continue;     /* packed ones are in theme.ini's folder */
         pjoin(p, s_config, f);
-        if (!put_copy(p, dir, f)) return false;
+        pjoin(to, data, f);
+        slash = strrchr(to, '/');
+        *slash = 0;
+        if (!make_dirs(to) || !put_copy(p, to, slash + 1)) return false;
     }
+    s_copied = true;
+    if (makes_art()) {
+        pjoin(p, s_config, g_game.steam_art);
+        list_dir(p, art_cb, data);
+    }
+    if (!s_copied || !put_copy(me, dir, "launcher")) return false;
+    list_dir(dir, tidy_cb, dir);
     return true;
+}
+static bool shortcut_there(void);
+/* No longer needed by either; not from under itself */
+static void drop_copy(void)
+{
+    char config[LPATH], p[LPATH], me[LPATH] = "";
+    if (shortcut_there() || (steam_config_dir(config) && steam_has(config, steam_appid(g_game.id)))) return;
+    pjoin(p, s_dir, "launcher");
+    ssize_t n = readlink("/proc/self/exe", me, sizeof me - 1);
+    if (n > 0 && strncmp(me, p, strlen(p))) remove_tree(p);
 }
 
 static void key_path(char *out) { pjoin(out, s_data, "steamgriddb.conf"); }
@@ -708,14 +824,59 @@ static char *sgdb_get(const char *what)
     return j;
 }
 
+/* ---- the five pictures. A copy of each the launcher put there is kept: one still like its copy may be replaced, any
+ * other is the player's own ---- */
+#define ARTS 5
+static const char *const ART_KIND[ARTS] = { "p", "", "_hero", "_logo", "_icon" };
+
+static bool same_file(const char *a, const char *b)
+{
+    size_t n = 0, m = 0;
+    char *x = read_file(a, &n), *y = read_file(b, &m);
+    bool r = x && y && n == m && !memcmp(x, y, n);
+    free(x); free(y);
+    return r;
+}
+static void kept_copy(const char *pic, char *out)
+{
+    const char *slash = strrchr(pic, '/');
+    pjoin3(out, s_dir, "art", slash ? slash + 1 : pic);
+}
+enum { ART_NONE, ART_OURS, ART_PLAYERS };
+static int art_there(const char *config, unsigned appid, int i, char *to)
+{
+    char kept[LPATH];
+    if (!steam_art(config, appid, ART_KIND[i], to)) return ART_NONE;
+    kept_copy(to, kept);
+    return same_file(to, kept) ? ART_OURS : ART_PLAYERS;
+}
+static bool put_art(const char *config, unsigned appid, int i, const char *file, const char *ext)
+{
+    char to[LPATH], kept[LPATH];
+    int there;
+    while ((there = art_there(config, appid, i, to)) == ART_OURS) {   /* it may have been a .jpg, and now be a .png */
+        kept_copy(to, kept);
+        if (!remove_file(to)) return false;
+        remove_file(kept);
+    }
+    if (there == ART_PLAYERS) return true;
+    strncat(to, ext, sizeof to - strlen(to) - 1);
+    kept_copy(to, kept);
+    char *slash = strrchr(kept, '/');
+    *slash = 0; make_dirs(kept); *slash = '/';
+    if (copy_file(file, to) && copy_file(file, kept)) return true;
+    logf_("Could not write %s", to);
+    return false;
+}
+
 static bool art_from_sgdb(const char *config, unsigned appid)
 {
-    static const struct { const char *kind, *what, *query; } art[] = {
-        { "p",     "grids",  "dimensions=600x900&" },
-        { "",      "grids",  "dimensions=920x430,460x215&" },
-        { "_hero", "heroes", "" },
-        { "_logo", "logos",  "" },
-        { "_icon", "icons",  "" },
+    static const struct { const char *what, *query; } art[ARTS] = {     /* as ART_KIND */
+        { "grids",  "dimensions=600x900&" },
+        { "grids",  "dimensions=920x430,460x215&" },
+        { "heroes", "" },
+        { "logos",  "" },
+        { "icons",  "" },
     };
     char path[400], game[16] = "", to[LPATH], url[512];
     int got = 0;
@@ -736,8 +897,8 @@ static bool art_from_sgdb(const char *config, unsigned appid)
         free(j);
         if (!game[0]) { logf_("SteamGridDB has no game called %s", g_game.name); return true; }
     }
-    for (int i = 0; i < 5 && !s_cancel; i++) {
-        if (steam_art(config, appid, art[i].kind, to)) continue;
+    for (int i = 0; i < ARTS && !s_cancel; i++) {
+        if (art_there(config, appid, i, to) == ART_PLAYERS) continue;
         snprintf(path, sizeof path, "/%s/game/%s?%stypes=static&mimes=image/png%s&nsfw=false&humor=false", art[i].what, game,
                  art[i].query, i < 3 ? ",image/jpeg" : "");
         char *j = sgdb_get(path);
@@ -745,8 +906,10 @@ static bool art_from_sgdb(const char *config, unsigned appid)
         const char *a = js_first(js_get(j, "data"));   /* the best liked first */
         if (a && js_str(js_get(a, "url"), url, sizeof url)) {
             const char *ext = strrchr(url, '.');
-            strncat(to, ext && !strcasecmp(ext, ".png") ? ".png" : ".jpg", sizeof to - strlen(to) - 1);
-            if (fetch(url, to, 0)) got++;
+            char pic[LPATH];
+            pjoin(pic, s_data, "cache/steamgriddb.pic");
+            if (fetch(url, pic, 0) && put_art(config, appid, i, pic, ext && !strcasecmp(ext, ".png") ? ".png" : ".jpg")) got++;
+            remove_file(pic);
         }
         free(j);
     }
@@ -754,11 +917,39 @@ static bool art_from_sgdb(const char *config, unsigned appid)
     return true;
 }
 
+/* The port's own, made on this PC from the player's copy of the game: make.py OUT PORT PREFIX leaves portrait, wide,
+ * hero, logo and icon.png in OUT, or ends with 3 if it finds no game. Returns what it ended with. fill: only where there
+ * is no picture yet. */
+static int art_from_port(const char *config, unsigned appid, bool fill)
+{
+    static const char *const name[ARTS] = { "portrait.png", "wide.png", "hero.png", "logo.png", "icon.png" };   /* as ART_KIND */
+    char script[LPATH], out[LPATH], from[LPATH], to[LPATH];
+    bool wanted = false;
+    for (int i = 0; i < ARTS; i++) {
+        int there = art_there(config, appid, i, to);
+        wanted |= there == ART_NONE || (!fill && there == ART_OURS);
+    }
+    if (!wanted) return 0;
+    pjoin3(script, s_config, g_game.steam_art, "make.py");
+    pjoin(out, s_dir, "art-new");
+    clean_dir(out);
+    const char *argv[] = { "python3", "-I", script, out, s_install, s_prefix, NULL };
+    int r = run(argv, NULL, &s_cancel);
+    for (int i = 0; r == 0 && i < ARTS; i++) {
+        pjoin(from, out, name[i]);
+        if (!is_file(from) || (fill && art_there(config, appid, i, to) != ART_NONE)) continue;
+        if (!put_art(config, appid, i, from, ".png")) r = 1;
+    }
+    remove_tree(out);
+    return r;
+}
+
 static bool do_steam(void)
 {
     char config[LPATH], exe[LPATH], dir[LPATH], icon[LPATH];
     unsigned appid = steam_appid(g_game.id);
     bool art = true, key;
+    int own = 0;
     if (!steam_config_dir(config)) FAIL("Steam was not found, or nobody has signed in to it here yet.");
     status("Adding %s to Steam", g_game.name);
     if (!copy_launcher(exe, dir)) FAIL("The launcher could not be copied to %s.", dir);
@@ -769,11 +960,234 @@ static bool do_steam(void)
         status("Getting artwork from SteamGridDB");
         art = art_from_sgdb(config, appid);
     }
+    if (makes_art() && !s_cancel) {              /* what SteamGridDB has not; with no key, all of it */
+        if (!key) status("Making artwork from your game");
+        own = art_from_port(config, appid, key);
+    }
     if (s_cancel) return false;
     if (!steam_art(config, appid, "_icon", icon)) icon[0] = 0;
     if (!steam_add(config, appid, g_game.name, exe, dir, icon)) FAIL("Steam's list of games could not be changed. The Log page has the details.");
     status(!art ? "Added to Steam, but SteamGridDB gave no artwork: is the key right? Restart Steam to see the game."
-                : "Added to Steam. Restart Steam to see it.");
+           : key ? "Added to Steam. Restart Steam to see it."
+           : own == 3 ? "Added to Steam. For artwork, press Play and choose your game, then add it again."
+           : own ? "Added to Steam, but the artwork could not be made. The Log page has the details."
+           : "Added to Steam. Restart Steam to see it.");
+    return true;
+}
+
+/* Out of Steam's library, with the pictures the launcher put there and its copy that Steam starts */
+static bool do_unsteam(void)
+{
+    char config[LPATH], p[LPATH];
+    unsigned appid = steam_appid(g_game.id);
+    if (!steam_config_dir(config)) FAIL("Steam was not found.");
+    status("Removing %s from Steam", g_game.name);
+    if (!steam_remove(config, appid)) FAIL("Steam's list of games could not be changed. The Log page has the details.");
+    for (int i = 0; i < ARTS; i++) if (art_there(config, appid, i, p) == ART_OURS) remove_file(p);
+    pjoin(p, s_dir, "art");
+    remove_tree(p);
+    drop_copy();
+    look_at_steam();
+    status("Removed from Steam. Restart Steam to see it go.");
+    return true;
+}
+
+/* ---- the shortcut: on the desktop and in the menu, for those without Steam. It starts the launcher's copy without
+ * its window ---- */
+static void shortcut_path(int i, char *out)      /* 0 the menu's, 1 the desktop's; "" if there is no such folder */
+{
+    char name[100], dir[LPATH];
+    const char *home = getenv("HOME"), *xdg = getenv("XDG_DATA_HOME");
+    snprintf(name, sizeof name, "xbe-recomp-%s.desktop", g_game.id);
+    out[0] = 0;
+    if (i) snprintf(dir, sizeof dir, "%s", s_desktop);
+    else if (xdg && *xdg == '/') pjoin(dir, xdg, "applications");
+    else pjoin(dir, home ? home : "", ".local/share/applications");
+    if (dir[0]) pjoin(out, dir, name);
+}
+static bool shortcut_there(void)
+{
+    char p[LPATH];
+    for (int i = 0; i < 2; i++) { shortcut_path(i, p); if (p[0] && is_file(p)) return true; }
+    return false;
+}
+static void look_at_shortcut(void)
+{
+    bool there = shortcut_there();
+    lock();
+    s.shortcut = there;
+    unlock();
+}
+static void find_desktop(void)
+{
+    const char *argv[] = { "xdg-user-dir", "DESKTOP", NULL }, *home = getenv("HOME");
+    char got[LPATH];
+    s_desktop[0] = 0;
+    if (run_capture(argv, NULL, got, sizeof got) == 0 && got[0] == '/' && (!home || strcmp(got, home)) && is_dir(got))
+        snprintf(s_desktop, sizeof s_desktop, "%s", got);
+    else if (home) {
+        pjoin(got, home, "Desktop");
+        if (is_dir(got)) snprintf(s_desktop, sizeof s_desktop, "%s", got);
+    }
+}
+/* A path as the Exec line has it: in quotes, what is special there escaped, and each \ doubled once more for the file */
+static void exec_quoted(const char *path, char *out, size_t cap)
+{
+    size_t n = 0;
+    out[n++] = '"';
+    for (const char *c = path; *c && n + 8 < cap; c++) {
+        if (*c == '\\') { memcpy(out + n, "\\\\\\\\", 4); n += 4; continue; }
+        if (strchr("\"`$", *c)) { out[n++] = '\\'; out[n++] = '\\'; }
+        if (*c == '%') out[n++] = '%';
+        out[n++] = *c;
+    }
+    out[n++] = '"';
+    out[n] = 0;
+}
+
+static bool do_shortcut(void)
+{
+    char exe[LPATH], dir[LPATH], icon[LPATH], from[LPATH], quoted[LPATH * 4], b[LPATH * 6], p[LPATH];
+    bool made = false;
+    status("Making the shortcut");
+    if (!copy_launcher(exe, dir)) FAIL("The launcher could not be copied to %s.", dir);
+    pjoin(icon, s_dir, "icon.png");
+    if (makes_art()) {                           /* the game's own, if the player has shown it */
+        char script[LPATH], out[LPATH];
+        pjoin3(script, s_config, g_game.steam_art, "make.py");
+        pjoin(out, s_dir, "art-new");
+        clean_dir(out);
+        const char *argv[] = { "python3", "-I", script, out, s_install, s_prefix, "icon", NULL };
+        pjoin(from, out, "icon.png");
+        made = run(argv, NULL, &s_cancel) == 0 && copy_file(from, icon);
+        remove_tree(out);
+    }
+    if (!made && !is_file(icon)) {               /* else the launcher's */
+        char data[LPATH];
+        pjoin(data, dir, "data");
+        s_ntheme = 0;
+        pjoin(p, data, "theme.ini");
+        s_icon[0] = 0;
+        read_ini(p, icon_key);
+        pjoin(from, data, s_icon);
+        if (!s_icon[0] || !copy_file(from, icon)) icon[0] = 0;
+    }
+    if (s_cancel) return false;
+    exec_quoted(exe, quoted, sizeof quoted);
+    int n = snprintf(b, sizeof b, "[Desktop Entry]\nType=Application\nName=%s\nExec=%s --start\n%s%s%sTerminal=false\nCategories=Game;\n",
+                     g_game.name, quoted, icon[0] ? "Icon=" : "", icon, icon[0] ? "\n" : "");
+    int count = 0;
+    for (int i = 0; i < 2; i++) {
+        shortcut_path(i, p);
+        if (!p[0]) continue;
+        char *slash = strrchr(p, '/');
+        *slash = 0; make_dirs(p); *slash = '/';
+        if (!write_file(p, b, (size_t)n) || chmod(p, 0755) != 0) { logf_("Could not write %s", p); continue; }
+        count++;
+        if (i) {                                 /* GNOME asks for this before it starts one from the desktop */
+            const char *argv[] = { "gio", "set", p, "metadata::trusted", "true", NULL };
+            char got[200];
+            run_capture(argv, NULL, got, sizeof got);
+        }
+    }
+    look_at_shortcut();
+    if (!count) FAIL("The shortcut could not be made. The Log page has the details.");
+    status(s_desktop[0] ? "The shortcut is on your desktop and in your menu." : "The shortcut is in your menu.");
+    return true;
+}
+
+static void remove_shortcut(void)
+{
+    char p[LPATH];
+    for (int i = 0; i < 2; i++) { shortcut_path(i, p); if (p[0]) remove_file(p); }
+    pjoin(p, s_dir, "icon.png");
+    remove_file(p);
+    drop_copy();
+    look_at_shortcut();
+}
+static bool do_unshortcut(void)
+{
+    remove_shortcut();
+    status("The shortcut is gone.");
+    return true;
+}
+
+/* ---- uninstalling ---- */
+/* The player's own in a port's folder, as the XBE Recomp runtime names them: the game's files, saves, settings, music */
+static bool players_own(const char *name)
+{
+    static const char *const own[] = { "assets", "hdd", "settings.toml", "soundtracks", "textures" };
+    for (int i = 0; i < 5; i++) if (!strcasecmp(name, own[i])) return true;
+    return false;
+}
+static bool s_un_ok, s_un_all, s_un_own;
+/* and what it makes there itself */
+static bool ports_own(const char *name)
+{
+    static const char *const made[] = { "shader_cache", "shadercache", "shader_lists", "pipeline_lists", "shaders.list",
+        "pipelines.list", "programs.dat", "CrashDumps", "launcher-installed.txt", FILES_LIST };
+    /* names others have too: only in a folder made for the game */
+    static const char *const common[] = { "logs", "capture", "update", "tools" };
+    for (size_t i = 0; i < sizeof made / sizeof *made; i++) if (!strcasecmp(name, made[i])) return true;
+    for (size_t i = 0; s_un_own && i < sizeof common / sizeof *common; i++) if (!strcasecmp(name, common[i])) return true;
+    return false;
+}
+static char *s_un_list;
+static bool in_list(const char *name)
+{
+    size_t n = strlen(name);
+    for (const char *p = s_un_list; p && (p = strstr(p, name)); p += n)
+        if ((p == s_un_list || p[-1] == '\n') && p[n] == '\n') return true;
+    return false;
+}
+static void uninstall_cb(const char *name, bool isdir, void *u)
+{
+    char p[LPATH];
+    (void)isdir; (void)u;
+    pjoin(p, s_install, name);
+    if (players_own(name)) {
+        if (!strcasecmp(name, "textures")) { char g[LPATH]; pjoin(g, p, "generated"); remove_tree(g); }
+        rmdir(p);                                /* only goes if there is nothing in it */
+    } else if ((s_un_all || in_list(name) || ports_own(name) || !strcmp(name, g_game.exe)) && !remove_tree(p)) {
+        logf_("Could not remove %s", p);
+        s_un_ok = false;
+    }
+}
+
+static bool do_uninstall(void)
+{
+    if (!has_port(s_install)) FAIL("%s is not installed.", g_game.name);
+    if (game_open()) FAIL("%s is still running. Close it first.", g_game.name);
+    status("Uninstalling %s", g_game.name);
+    end_programs();
+    char p[LPATH], usual[LPATH];
+    pjoin(p, s_install, FILES_LIST);
+    s_un_list = read_file(p, NULL);
+    /* installed before there was a list: all of it, if the folder is the launcher's own */
+    pjoin(usual, s_dir, "game");
+    snprintf(p, sizeof p, "/%.*s", (int)strcspn(g_game.exe, "."), g_game.exe);
+    s_un_own = !strcmp(s_install, usual) || ends(s_install, p);
+    s_un_all = !s_un_list && !strcmp(s_install, usual);
+    s_un_ok = true;
+    list_dir(s_install, uninstall_cb, NULL);
+    free(s_un_list);
+    s_un_list = NULL;
+    remove_tree(s_prefix);
+    rmdir(s_install);
+    remove_shortcut();                           /* it would start nothing */
+    read_installed();
+    if (!s_un_ok) FAIL("Some files could not be removed. The Log page has the details.");
+    if (is_dir(s_install)) status("Uninstalled. Your own files are still in the install folder.");
+    else status("Uninstalled");
+    return true;
+}
+
+static bool do_stop(void)
+{
+    status("Closing %s", g_game.name);
+    end_programs();
+    look_for_game();
+    status("Ready");
     return true;
 }
 
@@ -813,7 +1227,10 @@ static bool do_install(void)
 static bool do_play(void)
 {
     char tag[64], umu[LPATH], proton[LPATH], exe[LPATH], id[80];
+    look_for_game();
+    if (game_open()) FAIL("%s is still running. Close it to play again.", g_game.name);
     if (!wanted(tag, sizeof tag) || !install_umu(umu) || !install_proton(tag)) return false;
+    end_programs();                              /* umu would wait for what is left of the last time, for ever perhaps */
     refresh_proton(false);
     if (!proton_dir(tag, proton)) FAIL("%s is missing.", tag);
     pjoin(exe, s_install, g_game.exe);
@@ -835,13 +1252,27 @@ static bool do_play(void)
     SDL_AtomicSet(&s_running, 1);
     run_keep_overlay = true;
     const char *argv[] = { umu, exe, NULL };
+    s_seen = s_looked = 0;
+    run_wait_on = game_goes_on;
     int r = run(argv, s_install, &s_cancel);
+    run_wait_on = NULL;
     run_keep_overlay = false;
+    end_programs();
     SDL_AtomicSet(&s_running, 0);
     read_installed();                            /* it may have updated itself */
+    if (r != 0 && s_no_net) FAIL("The game closed with an error (%d). The details are in %s", r, s_log);
     if (r != 0) FAIL("The game closed with an error (%d). The Log page has the details.", r);
     status("Ready");
     return true;
+}
+
+/* Straight into the game, for the shortcut */
+static bool do_start(void)
+{
+    if (!has_port(s_install)) FAIL("%s is not installed. Open the launcher to install it.", g_game.name);
+    s_no_net = true;
+    refresh_proton(false);
+    return do_play();
 }
 
 static int job_thread(void *u)
@@ -855,7 +1286,13 @@ static int job_thread(void *u)
     case JOB_INSTALL: ok = do_install(); break;
     case JOB_PLAY:    ok = do_play(); break;
     case JOB_MOVE:    ok = do_move(); break;
-    case JOB_STEAM:   ok = do_steam(); break;
+    case JOB_STEAM:   ok = do_steam(); look_at_steam(); break;
+    case JOB_UNSTEAM: ok = do_unsteam(); break;
+    case JOB_UNINSTALL: ok = do_uninstall(); break;
+    case JOB_STOP:    ok = do_stop(); break;
+    case JOB_SHORTCUT: ok = do_shortcut(); break;
+    case JOB_UNSHORTCUT: ok = do_unshortcut(); break;
+    case JOB_START:   ok = do_start(); break;
     }
     if (s_cancel) status("Stopped");
     SDL_AtomicSet(&s_result, s_cancel ? 2 : ok);
@@ -892,7 +1329,10 @@ bool launcher_init(char *err, size_t cap)
     log_init();
     SDL_AtomicSet(&s_result, -1);
     exe_dir(s_base);
-    if (e && *e) snprintf(p, sizeof p, "%s", e); else pjoin(p, s_base, "game.ini");
+    if (e && *e) snprintf(p, sizeof p, "%s", e); else {
+        pjoin(p, s_base, "data/game.ini");
+        if (!is_file(p)) pjoin(p, s_base, "game.ini");
+    }
     snprintf(s_config, sizeof s_config, "%s", p);
     char *slash = strrchr(s_config, '/');
     if (slash) *slash = 0; else strcpy(s_config, ".");
@@ -908,24 +1348,40 @@ bool launcher_init(char *err, size_t cap)
     pjoin3(s_dir, s_data, "games", g_game.id);
     pjoin(s_install, s_dir, "game");
     pjoin(s_prefix, s_dir, "prefix");
-    pjoin(s_log, s_dir, "launcher.log");
     pjoin(s_settings, s_dir, "launcher.ini");
     pjoin(p, s_data, "cache");
     make_dirs(p);
     pjoin(p, s_data, "proton");
     make_dirs(p);
     if (!make_dirs(s_dir)) { snprintf(err, cap, "%s could not be made.", s_dir); return false; }
-    log_file_open(s_log);
+    /* the log is beside the launcher the player unpacked, the one before in its data; without a place there, or for the
+     * copy Steam and the shortcut start, with the launcher's own files */
+    char old[LPATH], was[LPATH];
+    pjoin(p, s_base, "data");
+    pjoin(was, s_dir, "launcher.log.old");
+    if (!strncmp(s_base, s_dir, strlen(s_dir)) || strcmp(p, s_config) || access(s_base, W_OK) || access(p, W_OK)) {
+        pjoin(s_log, s_dir, "launcher.log");
+        snprintf(old, sizeof old, "%s", was);
+    } else {
+        pjoin(s_log, s_base, "launcher.log");
+        pjoin(old, p, "launcher.log.old");
+    }
+    log_file_open(s_log, old);
     strcpy(s.selected, "latest");
     read_ini(s_settings, setting_key);
     if (strcmp(s.selected, "latest") && !plain_name(s.selected)) strcpy(s.selected, "latest");
     snprintf(s.install, sizeof s.install, "%s", s_install);
     read_installed();
     logf_("%s: %s", g_game.name, s_install);
+    logf_("Launcher of %s", __DATE__);
+    look_at_steam();
+    find_desktop();
+    look_at_shortcut();
+    look_for_game();
     key_path(p);
     s.has_key = is_file(p);
-    /* a newer download of the launcher takes the place of the copy Steam starts */
+    /* a newer download of the launcher takes the place of the copy Steam and the shortcut start */
     pjoin(p, s_dir, "launcher/launcher");
-    if (is_file(p)) { char exe[LPATH], dir[LPATH]; if (!copy_launcher(exe, dir)) logf_("The copy Steam starts could not be updated"); }
+    if (is_file(p)) { char exe[LPATH], dir[LPATH]; if (!copy_launcher(exe, dir)) logf_("The copy Steam and the shortcut start could not be updated"); }
     return true;
 }

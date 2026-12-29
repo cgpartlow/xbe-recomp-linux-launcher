@@ -48,7 +48,7 @@ static void key(const char *k, const char *v)
     if (!strcmp(k, "title") && !strcmp(v, "none")) { t->no_title = true; return; }
     B(title) B(tabs) B(list) B(main) B(status) B(gauge)
 #define F(f) if (!strcmp(k, #f)) { file(t->f, v); return; }
-    F(font) F(image) F(button_image) F(button_image_lit) F(bar_image) F(bar_image_lit)
+    F(font) F(icon) F(image) F(button_image) F(button_image_lit) F(bar_image) F(bar_image_lit)
     F(lamp_image) F(lamp_image_lit) F(needle_image) F(field_image)
     if (!strcmp(k, "capitals")) t->capitals = atoi(v) != 0;
     else if (!strcmp(k, "font_size")) { float f = (float)atof(v); if (f >= 10 && f <= 60) t->font_size = f; }

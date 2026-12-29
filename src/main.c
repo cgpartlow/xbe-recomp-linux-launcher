@@ -41,8 +41,8 @@ static void focus_hook(float x, float y, float w, float h, int kind, float frac,
 #include "theme.h"
 #include "util.h"
 
-enum { TAB_PLAY, TAB_LOG, TAB_COUNT };
-static const char *const TAB_NAMES[TAB_COUNT] = { "Play", "Log" };
+enum { TAB_PLAY, TAB_STEAM, TAB_LOG, TAB_COUNT };
+static const char *const TAB_NAMES[TAB_COUNT] = { "Install", "Steam", "Log" };
 static int s_tab = TAB_PLAY;
 static State s;                       /* this frame's copy */
 static int s_show = 10;               /* how many GE-Proton releases the list shows */
@@ -265,8 +265,35 @@ static void proton_list(struct nk_context *ctx, float h)
     panel_end(ctx, true);
 }
 
+/* the player's SteamGridDB key */
+static void key_row(struct nk_context *ctx, bool busy)
+{
+    nk_layout_row_dynamic(ctx, s_row, 1);
+    nk_label_colored(ctx, s_key_bad ? "That is not a SteamGridDB key." : s.has_key ? "Artwork comes from SteamGridDB, with your key."
+                     : makes_art() ? "Made from your game. For SteamGridDB's instead, give your free key."
+                     : "For artwork, give your free SteamGridDB key. It works without one too.", NK_TEXT_LEFT, s_key_bad ? C_BAD : C_DIM);
+    nk_layout_row_begin(ctx, NK_DYNAMIC, s_row, 3);
+    if (s.has_key) {
+        nk_layout_row_push(ctx, 0.3f);
+        if (button(ctx, "Forget key", !busy)) set_key("");
+    } else {
+        nk_layout_row_push(ctx, 0.6f);
+        nk_flags ev = field(ctx, s_key_edit, sizeof s_key_edit, nk_filter_ascii);
+        nk_layout_row_push(ctx, 0.2f);
+        if ((button(ctx, "Save key", s_key_edit[0] && !busy) || (ev & NK_EDIT_COMMITED)) && s_key_edit[0] && !busy) {
+            s_key_bad = !set_key(s_key_edit);
+            if (!s_key_bad) memset(s_key_edit, 0, sizeof s_key_edit);
+        }
+        nk_layout_row_push(ctx, 0.2f);
+        if (button(ctx, "Get a key", true)) open_url("https://www.steamgriddb.com/profile/preferences/api");
+    }
+    nk_layout_row_end(ctx);
+}
+
+/* installing, playing, and where it is */
 static void tab_play(struct nk_context *ctx)
 {
+    static bool ask;                             /* whether to uninstall */
     char t[300];
     bool busy = job_busy();
     bool looking = job_current() == JOB_REFRESH;
@@ -288,17 +315,44 @@ static void tab_play(struct nk_context *ctx)
     bool can = !busy || looking;
     if (!s.installed[0]) {
         if (button_(ctx, "INSTALL", !busy && s.available[0], true)) job_start(JOB_INSTALL);
+    } else if (s.open && !busy) {                /* from another launcher, or it never ended */
+        snprintf(t, sizeof t, "CLOSE %s", g_game.name);
+        if (button_(ctx, t, true, true)) job_start(JOB_STOP);
     } else if (button_(ctx, job_game_running() ? "PLAYING" : "PLAY", can, true) || (s_pad_play && can))
         s_play_pressed = true;
     nk_layout_row_dynamic(ctx, s_row * 1.2f, 3);
     if (s.installed[0]) {
         snprintf(t, sizeof t, have_update() ? "Update to %s" : "Reinstall", s.available);
-        if (button(ctx, t, !busy && s.available[0])) job_start(JOB_INSTALL);
+        if (button(ctx, t, !busy && s.available[0] && !s.open)) job_start(JOB_INSTALL);
     }
     if (busy && !looking && !job_game_running()) { if (button(ctx, "Cancel", true)) job_cancel(); }
     else if (button(ctx, "Check again", !busy)) job_start(JOB_REFRESH);
-    /* the artwork's screen has no room for it under the rest, where it would be out of sight */
-    if (s_image.t && s.installed[0] && button(ctx, "Add to Steam", !busy)) job_start(JOB_STEAM);
+    if (!s.installed[0]) ask = false;
+    else if (button(ctx, "Uninstall", !busy && !s.open)) ask = !ask;
+    if (ask) {
+        nk_layout_row_dynamic(ctx, s_row, 1);
+        snprintf(t, sizeof t, "Uninstall %s? Your saves, settings and game files stay.", g_game.name);
+        nk_label_colored(ctx, t, NK_TEXT_LEFT, C_HEAD);
+        nk_layout_row_dynamic(ctx, s_row * 1.2f, 3);
+        if (button(ctx, "Yes, uninstall", !busy)) { ask = false; job_start(JOB_UNINSTALL); }
+        if (button(ctx, "No, keep it", true)) ask = false;
+    }
+    if (s.open && !busy) {
+        nk_layout_row_dynamic(ctx, s_row, 1);
+        snprintf(t, sizeof t, "%s is still running. Close it to play again.", g_game.name);
+        nk_label_colored(ctx, t, NK_TEXT_LEFT, C_HEAD);
+    }
+    if (s.installed[0]) {
+        spacer(ctx, 6);
+        nk_layout_row_dynamic(ctx, s_row, 1);
+        nk_label_colored(ctx, "Desktop shortcut", NK_TEXT_LEFT, C_HEAD);
+        nk_layout_row_begin(ctx, NK_DYNAMIC, s_row, 2);
+        nk_layout_row_push(ctx, 0.6f);
+        nk_label_colored(ctx, "Starts the game without the launcher or Steam.", NK_TEXT_LEFT, C_DIM);
+        nk_layout_row_push(ctx, 0.4f);
+        if (button(ctx, s.shortcut ? "Remove shortcut" : "Create shortcut", !busy)) job_start(s.shortcut ? JOB_UNSHORTCUT : JOB_SHORTCUT);
+        nk_layout_row_end(ctx);
+    }
     if (s.offline) {
         nk_layout_row_dynamic(ctx, s_row, 1);
         nk_label_colored(ctx, "GitHub could not be reached: showing what is known from before.", NK_TEXT_LEFT, C_BAD);
@@ -319,33 +373,28 @@ static void tab_play(struct nk_context *ctx)
         if (pick_folder("Choose the install folder", s.install, p)) set_install(p);
     }
     nk_layout_row_end(ctx);
+    scroll_region_mark(ctx);
+}
 
+static void tab_steam(struct nk_context *ctx)
+{
+    bool busy = job_busy();
+    line(ctx, "Steam", !s.steam ? M_NO : s.in_steam ? M_OK : M_NOTE,
+         !s.steam ? "not found, or nobody has signed in to it here" : s.in_steam ? "the game is in your library" : "the game is not in your library");
+    spacer(ctx, 10);
+    nk_layout_row_dynamic(ctx, s_row * 1.8f, 1);
+    if (button_(ctx, s.in_steam ? "UPDATE IN STEAM" : "ADD TO STEAM", !busy && s.steam && s.installed[0], true)) job_start(JOB_STEAM);
+    nk_layout_row_dynamic(ctx, s_row * 1.2f, 2);
+    if (button(ctx, "Remove from Steam", !busy && s.in_steam)) job_start(JOB_UNSTEAM);
+    if (busy && job_current() == JOB_STEAM && button(ctx, "Cancel", true)) job_cancel();
+    if (!s.installed[0]) {
+        nk_layout_row_dynamic(ctx, s_row, 1);
+        nk_label_colored(ctx, "Install the game first.", NK_TEXT_LEFT, C_DIM);
+    }
     spacer(ctx, 6);
     nk_layout_row_dynamic(ctx, s_row, 1);
-    nk_label_colored(ctx, "Steam", NK_TEXT_LEFT, C_HEAD);
-    nk_layout_row_dynamic(ctx, s_row, 1);
-    nk_label_colored(ctx, s_key_bad ? "That is not a SteamGridDB key." : s.has_key ? "Artwork comes from SteamGridDB, with your key."
-                     : "For artwork, give your free SteamGridDB key. It works without one too.", NK_TEXT_LEFT, s_key_bad ? C_BAD : C_DIM);
-    nk_layout_row_begin(ctx, NK_DYNAMIC, s_row, 3);
-    if (s.has_key) {
-        nk_layout_row_push(ctx, 0.3f);
-        if (button(ctx, "Forget key", !busy)) set_key("");
-    } else {
-        nk_layout_row_push(ctx, 0.6f);
-        ev = field(ctx, s_key_edit, sizeof s_key_edit, nk_filter_ascii);
-        nk_layout_row_push(ctx, 0.2f);
-        if ((button(ctx, "Save key", s_key_edit[0] && !busy) || (ev & NK_EDIT_COMMITED)) && s_key_edit[0] && !busy) {
-            s_key_bad = !set_key(s_key_edit);
-            if (!s_key_bad) memset(s_key_edit, 0, sizeof s_key_edit);
-        }
-        nk_layout_row_push(ctx, 0.2f);
-        if (button(ctx, "Get a key", true)) open_url("https://www.steamgriddb.com/profile/preferences/api");
-    }
-    nk_layout_row_end(ctx);
-    if (!s_image.t) {
-        nk_layout_row_dynamic(ctx, s_row * 1.2f, 1);
-        if (button(ctx, "Add to Steam", !busy && s.installed[0])) job_start(JOB_STEAM);
-    }
+    nk_label_colored(ctx, "Artwork", NK_TEXT_LEFT, C_HEAD);
+    key_row(ctx, busy);
     scroll_region_mark(ctx);
 }
 
@@ -547,7 +596,7 @@ static void draw(struct nk_context *ctx, const Places *p)
     if (nk_group_begin(ctx, "left", bare)) { proton_list(ctx, p->list.h); nk_group_end(ctx); }
     place(ctx, p->main);
     if (nk_group_begin(ctx, "main", s_tab == TAB_LOG ? bare : 0)) {
-        if (s_tab == TAB_PLAY) tab_play(ctx); else tab_log(ctx, p->main.h);
+        if (s_tab == TAB_PLAY) tab_play(ctx); else if (s_tab == TAB_STEAM) tab_steam(ctx); else tab_log(ctx, p->main.h);
         nk_group_end(ctx);
     }
     place(ctx, p->status);
@@ -587,10 +636,17 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--install")) job = JOB_INSTALL;
         else if (!strcmp(argv[i], "--play")) job = JOB_PLAY;
         else if (!strcmp(argv[i], "--add-to-steam")) job = JOB_STEAM;
+        else if (!strcmp(argv[i], "--remove-from-steam")) job = JOB_UNSTEAM;
+        else if (!strcmp(argv[i], "--uninstall")) job = JOB_UNINSTALL;
+        else if (!strcmp(argv[i], "--create-shortcut")) job = JOB_SHORTCUT;
+        else if (!strcmp(argv[i], "--remove-shortcut")) job = JOB_UNSHORTCUT;
+        else if (!strcmp(argv[i], "--start")) job = JOB_START;       /* what the shortcut does */
         else if (!strcmp(argv[i], "--folder") && i + 1 < argc) { folder = argv[++i]; if (!job) job = JOB_MOVE; }
         else if (!strcmp(argv[i], "--proton") && i + 1 < argc) proton = argv[++i];
         else {
-            printf("Usage: %s [--proton latest|GE-ProtonX-Y] [--folder PATH] [--refresh | --install | --play | --add-to-steam]\n", argv[0]);
+            printf("Usage: %s [--proton latest|GE-ProtonX-Y] [--folder PATH] "
+                   "[--refresh | --install | --play | --uninstall | --add-to-steam | --remove-from-steam | "
+                   "--create-shortcut | --remove-shortcut | --start]\n", argv[0]);
             return strcmp(argv[i], "--help") != 0;
         }
     }
@@ -603,7 +659,7 @@ int main(int argc, char **argv)
     }
     if (!launcher_init(err, sizeof err)) {
         fprintf(stderr, "%s\n", err);
-        if (!job) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Launcher", err, NULL);
+        if (!job || job == JOB_START) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Launcher", err, NULL);
         return 1;
     }
     if (proton) set_selected(proton);
@@ -613,6 +669,11 @@ int main(int argc, char **argv)
         if (!r && job != JOB_MOVE) {
             if (job == JOB_INSTALL || job == JOB_PLAY) headless(JOB_REFRESH);   /* offline: what is here may do */
             r = headless(job);
+            if (r && job == JOB_START) {         /* nobody sees what it prints */
+                char t[600];
+                job_status(t, sizeof t);
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_game.name, t, NULL);
+            }
         }
         SDL_Quit();
         return r;
@@ -628,6 +689,14 @@ int main(int argc, char **argv)
     SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (!ren) { fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError()); return 1; }
+    int iw, ih, ic;
+    unsigned char *id = g_theme.icon[0] ? stbi_load(g_theme.icon, &iw, &ih, &ic, 4) : NULL;
+    if (id) {
+        SDL_Surface *f = SDL_CreateRGBSurfaceWithFormatFrom(id, iw, ih, 32, iw * 4, SDL_PIXELFORMAT_RGBA32);
+        if (f) SDL_SetWindowIcon(win, f);
+        SDL_FreeSurface(f);
+        stbi_image_free(id);
+    }
     struct nk_context *ctx = nk_sdl_init(win, ren);
     s_fctx = ctx;
     load_pics(ren);
@@ -750,6 +819,9 @@ int main(int argc, char **argv)
             }
             first = false;
         }
+
+        static Uint32 looked;
+        if (!job_busy() && SDL_GetTicks() - looked > 2000) { look_for_game(); looked = SDL_GetTicks(); }
 
         /* out of the way while the game runs; back only if something went wrong */
         if (job_game_running() && !hidden) { SDL_HideWindow(win); hidden = true; }

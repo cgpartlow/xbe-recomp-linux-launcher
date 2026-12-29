@@ -1,5 +1,5 @@
 """Runs the launcher without its window against a stand-in for GitHub, with a made-up port, GE-Proton and umu."""
-import hashlib, http.server, io, json, os, struct, subprocess, sys, tarfile, tempfile, threading, unittest, zipfile
+import hashlib, http.server, io, json, os, struct, subprocess, sys, tarfile, tempfile, threading, time, unittest, zipfile
 from pathlib import Path
 
 LAUNCHER = Path(os.environ.get("LAUNCHER", Path(__file__).parent.parent / "build/launcher")).resolve()
@@ -288,9 +288,9 @@ class Launcher(unittest.TestCase):
         self.assertTrue(v["1"]["appid"] & 0x80000000)
         exe = Path(v["1"]["Exe"].strip('"'))
         self.assertTrue(os.access(exe, os.X_OK))
-        self.assertEqual((exe.parent / "game.ini").read_text(), self.ini.read_text())
+        self.assertEqual((exe.parent / "data/game.ini").read_text(), self.ini.read_text())
         for f in ("a.otf", "back.png", "lit.png"):
-            self.assertEqual((exe.parent / f).read_text(), f)
+            self.assertEqual((exe.parent / "data" / f).read_text(), f)
         self.assertFalse(any("/sgdb/" in h for h in GitHub.hits))
         # again: no second entry, and the player's launch options stay
         b = (config / "shortcuts.vdf").read_bytes()
@@ -300,7 +300,7 @@ class Launcher(unittest.TestCase):
         v = vdf((config / "shortcuts.vdf").read_bytes())
         self.assertEqual((len(v), v["1"]["LaunchOptions"]), (2, "A=1 %command%"))
         # the copy Steam starts works by itself
-        self.run_it("--play", XBE_LAUNCHER_GAME=str(exe.parent / "game.ini"))
+        self.run_it("--play", XBE_LAUNCHER_GAME=str(exe.parent / "data/game.ini"))
 
     def test_steam_artwork(self):
         config = self.steam()
@@ -325,6 +325,183 @@ class Launcher(unittest.TestCase):
         key.write_text('header = "Authorization: Bearer wrong"\n')
         self.assertIn("is the key right", self.run_it("--add-to-steam"))
 
+    def test_artwork_the_port_makes(self):
+        config = self.steam()
+        self.ini.write_text(self.ini.read_text() + "steam_art = steam\n")
+        (self.home / "steam").mkdir()
+        (self.home / "steam/words.txt").write_text("words")
+        make = self.home / "steam/make.py"
+        make.write_text("import os, sys\nout, port, prefix = sys.argv[1:]\n"
+                        "if not os.path.exists(port + '/assets/disc'): sys.exit(3)\n"
+                        "assert prefix.endswith('/prefix')\n"
+                        "for n in 'portrait wide hero logo icon'.split(): open(f'{out}/{n}.png', 'w').write(n)\n")
+        self.run_it("--install")
+        self.assertIn("choose your game", self.run_it("--add-to-steam"))        # not before there is a game
+        (self.game / "assets").mkdir(exist_ok=True)
+        (self.game / "assets/disc").write_text("")
+        self.run_it("--add-to-steam")
+        v = vdf((config / "shortcuts.vdf").read_bytes())["0"]
+        n = v["appid"]
+        self.assertEqual({p.name: p.read_text() for p in (config / "grid").iterdir()},
+                         {f"{n}p.png": "portrait", f"{n}.png": "wide", f"{n}_hero.png": "hero", f"{n}_logo.png": "logo",
+                          f"{n}_icon.png": "icon"})
+        self.assertEqual(v["icon"], str(config / f"grid/{n}_icon.png"))
+        self.assertFalse(any("/sgdb/" in h for h in GitHub.hits))
+        (config / f"grid/{n}p.png").write_text("mine")
+        self.run_it("--add-to-steam", XBE_LAUNCHER_GAME=str(self.data / "games/test/launcher/data/game.ini"))   # the copy too
+        self.assertEqual((config / f"grid/{n}p.png").read_text(), "mine")
+        # with a key, SteamGridDB's take the place of the launcher's, not of the player's; what it lacks stays
+        pictures = lambda: {p.name[len(str(n)):]: p.read_text() for p in (config / "grid").iterdir()}
+        for kind, ext in (("grids", "png"), ("heroes", "jpg"), ("logos", "png")):
+            GitHub.files[f"/art/{kind}.{ext}"] = kind.encode()
+        key = self.data / "steamgriddb.conf"
+        key.write_text(f'header = "Authorization: Bearer {KEY}"\n')
+        self.run_it("--add-to-steam")
+        theirs = {"p.png": "mine", ".png": "grids", "_hero.jpg": "heroes", "_logo.png": "logos", "_icon.png": "icon"}
+        self.assertEqual(pictures(), theirs)
+        key.write_text('header = "Authorization: Bearer wrong"\n')             # nothing lost if it can't be reached
+        self.assertIn("is the key right", self.run_it("--add-to-steam"))
+        self.assertEqual(pictures(), theirs)
+        key.unlink()                                                             # and back again
+        self.run_it("--add-to-steam")
+        self.assertEqual(pictures(), {"p.png": "mine", ".png": "wide", "_hero.png": "hero", "_logo.png": "logo", "_icon.png": "icon"})
+        make.write_text("raise SystemExit('broken')")
+        self.assertIn("could not be made", self.run_it("--add-to-steam"))
+
+    def test_remove_from_steam(self):
+        config = self.steam()
+        other = lambda i: (f"\0{i}\0".encode() + b"\2appid\0" + struct.pack("<I", 0x90000001 + i) + b"\1AppName\0Other\0\0tags\0\x08\x08")
+        self.ini.write_text(self.ini.read_text() + "steam_art = steam\n")
+        (self.home / "steam").mkdir()
+        (self.home / "steam/make.py").write_text(
+            "import sys\nfor n in 'portrait wide hero logo icon'.split(): open(f'{sys.argv[1]}/{n}.png', 'w').write(n)\n")
+        before = b"\0shortcuts\0" + other(0) + b"\x08\x08"
+        (config / "shortcuts.vdf").write_bytes(before)
+        self.run_it("--install")
+        self.run_it("--remove-from-steam")                                # not there: nothing changes
+        self.assertEqual((config / "shortcuts.vdf").read_bytes(), before)
+        self.run_it("--add-to-steam")
+        b = (config / "shortcuts.vdf").read_bytes()
+        (config / "shortcuts.vdf").write_bytes(b[:-2] + other(2) + b[-2:])     # another added after it
+        n = vdf(b)["1"]["appid"]
+        (config / f"grid/{n}_hero.png").write_text("mine")
+        self.run_it("--remove-from-steam")
+        self.assertEqual((config / "shortcuts.vdf").read_bytes(),
+                         b"\0shortcuts\0" + other(0) + b"\x001\0" + other(2)[3:] + b"\x08\x08")
+        self.assertEqual([p.name for p in (config / "grid").iterdir()], [f"{n}_hero.png"])
+        self.assertFalse((self.data / "games/test/launcher").exists())
+        self.assertTrue((self.game / "Test.exe").exists())
+
+    PLAYERS = ["assets/game.iso", "hdd/save", "settings.toml", "textures/mine/b.png"]
+
+    def files_in(self, folder):
+        return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
+
+    def fill(self, folder):
+        for f in self.PLAYERS + ["textures/generated/a.png", "shader_cache/c", "logs/d"]:
+            (folder / f).parent.mkdir(parents=True, exist_ok=True)
+            (folder / f).write_text(f)
+
+    def test_uninstall(self):
+        self.run_it("--uninstall", code=1)                                # nothing to uninstall
+        self.run_it("--install")
+        self.fill(self.game)
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "file").write_text("x")
+        (self.game / "sub/link").symlink_to(outside)
+        prefix = self.data / "games/test/prefix"
+        (prefix / "dosdevices").mkdir(parents=True)
+        (prefix / "dosdevices/z:").symlink_to(outside)
+        self.run_it("--uninstall")
+        self.assertEqual(self.files_in(self.game), self.PLAYERS)
+        self.assertFalse(prefix.exists())
+        self.assertTrue((outside / "file").exists())                      # a link goes, not what it points to
+        self.run_it("--install")                                          # and back, with what was kept
+        self.assertEqual((self.game / "hdd/save").read_text(), "hdd/save")
+        self.assertTrue((self.game / "Test.exe").exists())
+
+    def test_uninstall_leaves_others_files(self):
+        """a folder the port shares with other things"""
+        shared = self.home / "Downloads"
+        self.run_it("--folder", str(shared), "--install")
+        self.fill(shared)
+        (shared / "holiday photos").mkdir()
+        (shared / "holiday photos/1.jpg").write_text("x")
+        (shared / "notes.txt").write_text("x")
+        self.run_it("--uninstall")
+        self.assertEqual(self.files_in(shared), sorted(self.PLAYERS + ["holiday photos/1.jpg", "logs/d", "notes.txt"]))
+
+    def test_uninstall_from_before_the_list(self):
+        self.run_it("--install")
+        (self.game / "launcher-files.txt").unlink()
+        self.run_it("--uninstall")
+        self.assertFalse(self.game.exists())                              # and no empty folder stays
+
+    def test_what_proton_leaves_running(self):
+        """a helper that stays after the game keeps neither the launcher waiting nor the next start"""
+        self.run_it("--install")
+        (self.data / "umu/umu-run").write_text(
+            '#!/bin/sh\nh="$HOME/helper"\n[ -e "$h" ] && while kill -0 $(cat "$h") 2>/dev/null; do sleep .1; done\n'
+            'sleep 100 &\necho $! > "$h"\necho played >> "$HOME/plays"\n')
+        for n in (1, 2):
+            self.run_it("--play")
+            self.assertEqual((self.home / "plays").read_text().count("played"), n)
+
+    def test_the_game_starts_itself_again(self):
+        """the launcher waits for the one that takes its place, and a second launcher leaves it alone"""
+        self.run_it("--install")
+        (self.data / "umu/umu-run").write_text('#!/bin/bash\n(exec -a "$1" sleep 7) &\nexit 0\n')
+        first = subprocess.Popen([LAUNCHER, "--play"], stdout=subprocess.DEVNULL, env={
+            "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home), "XBE_LAUNCHER_API": self.url,
+            "XBE_LAUNCHER_GAME": str(self.ini)})
+        time.sleep(2)
+        self.assertIsNone(first.poll())
+        self.assertIn("still running", self.run_it("--play", code=1))
+        self.assertIn("still running", self.run_it("--uninstall", code=1))
+        self.assertEqual(first.wait(20), 0)
+
+    def test_shortcut(self):
+        (self.home / "Desktop").mkdir()
+        self.run_it("--install")
+        self.run_it("--create-shortcut")
+        spots = [self.home / "Desktop/xbe-recomp-test.desktop", self.home / ".local/share/applications/xbe-recomp-test.desktop"]
+        for p in spots:
+            self.assertTrue(os.access(p, os.X_OK))
+        entry = dict(l.split("=", 1) for l in spots[0].read_text().splitlines() if "=" in l)
+        copy = self.data / "games/test/launcher/launcher"
+        self.assertEqual((entry["Name"], entry["Exec"]), ("Test Game", f'"{copy}" --start'))
+        # it starts the game with what is here: nobody is asked for anything, however old the last look is
+        for p in (self.data / "cache").iterdir():
+            os.utime(p, (1000, 1000))
+        GitHub.hits.clear()
+        subprocess.run([copy, "--start"], check=True, capture_output=True, timeout=30,
+                       env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home), "XBE_LAUNCHER_API": self.url})
+        self.assertEqual(self.ran()["exe"], str(self.game / "Test.exe"))
+        self.assertTrue(self.ran()["proton"].endswith("GE-Proton10-45"))
+        self.assertEqual(GitHub.hits, [])
+        # Steam needs the copy as well: it goes with the last of the two
+        self.steam()
+        self.run_it("--add-to-steam")
+        self.run_it("--remove-shortcut")
+        self.assertFalse(any(p.exists() for p in spots))
+        self.assertTrue(copy.exists())
+        self.run_it("--create-shortcut")
+        self.run_it("--remove-from-steam")
+        self.assertTrue(copy.exists())
+        self.run_it("--uninstall")
+        self.assertFalse(any(p.exists() for p in spots) or copy.exists())
+
+    def test_shortcut_with_a_newer_proton_out(self):
+        self.run_it("--install")
+        self.proton("GE-Proton11-1")
+        self.run_it("--refresh")
+        for p in (self.data / "cache").iterdir():
+            os.utime(p, (1000, 1000))
+        self.run_it("--refresh")
+        self.run_it("--start")
+        self.assertTrue(self.ran()["proton"].endswith("GE-Proton10-45"))     # the one that is here, no download
+
     def test_strange_shortcuts_are_left_alone(self):
         config = self.steam()
         for bad in (b"\0shortcuts\0\x000\0\x01cut", b"something else entirely", b"\0shortcuts\0\x000\0\x63odd\0\x08\x08\x08"):
@@ -347,9 +524,27 @@ class Launcher(unittest.TestCase):
         out = self.home / "out.tar.gz"
         subprocess.run([Path(__file__).parent.parent / "package.sh", port / "linux", out, LAUNCHER], check=True, capture_output=True)
         with tarfile.open(out) as t:
-            self.assertEqual(sorted(t.getnames()), ["Test"] + [f"Test/{n}" for n in ("A Font.otf", "LICENSE", "Test", "game.ini", "theme.ini")])
+            self.assertEqual(sorted(t.getnames()), [
+                "Test", "Test/Test", "Test/data", "Test/data/LICENSE", "Test/data/game.ini", "Test/data/look",
+                "Test/data/look/A Font.otf", "Test/data/theme.ini"])
             self.assertEqual(t.getmember("Test/Test").mode, 0o755)
-            self.assertIn(b"font = A Font.otf\n", t.extractfile("Test/theme.ini").read())
+            self.assertIn(b"font = look/A Font.otf\n", t.extractfile("Test/data/theme.ini").read())
+            t.extractall(self.home, filter="data")
+        # as a player has it: beside the launcher only its log
+        mine = self.home / "Test"
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home), "XBE_LAUNCHER_API": self.url}
+        for _ in range(2):
+            subprocess.run([mine / "Test", "--install"], env=env, check=True, capture_output=True, timeout=60)
+        self.assertEqual(sorted(p.name for p in mine.iterdir()), ["Test", "data", "launcher.log"])
+        self.assertIn("== Installed", (mine / "launcher.log").read_text())
+        self.assertFalse((self.data / "games/test/launcher.log").exists())
+        # the copy the shortcut starts has the font too, and what an older one left is gone
+        copy = self.data / "games/test/launcher"
+        copy.mkdir()
+        (copy / "theme.ini").write_text("old")
+        subprocess.run([mine / "Test", "--create-shortcut"], env=env, check=True, capture_output=True, timeout=60)
+        self.assertEqual(sorted(p.name for p in copy.iterdir()), ["data", "launcher"])
+        self.assertEqual((copy / "data/look/A Font.otf").read_bytes(), b"font")
         (port / "fonts/A Font.otf").unlink()
         self.assertNotEqual(subprocess.run([Path(__file__).parent.parent / "package.sh", port / "linux", out, LAUNCHER], capture_output=True).returncode, 0)
 

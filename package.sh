@@ -12,19 +12,26 @@ exe=$(get "$dir/game.ini" exe); name=${exe%.exe}
 out=${2:-$name-XBERecomp-Linux.tar.gz}
 bin=${3:-$here/build/launcher}
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-to=$work/$name; mkdir "$to"
-install -m 755 "$bin" "$to/$name"
+to=$work/$name/data; mkdir -p "$to"              # beside the launcher there is only this, and its log once it has run
+install -m 755 "$bin" "$work/$name/$name"
 install -m 644 "$dir/game.ini" "$here/LICENSE" "$to/"
+art=$(get "$dir/game.ini" steam_art)
+if [ -n "$art" ]; then
+    [ -f "$dir/$art/make.py" ] || { echo "$dir/game.ini: $art has no make.py" >&2; exit 1; }
+    mkdir "$to/$art"
+    find "$dir/$art" -maxdepth 1 -type f -exec install -m 644 -t "$to/$art" {} +
+fi
 if [ -f "$dir/theme.ini" ]; then
-    # the font and pictures may be anywhere in the port's repository: in the download they are beside the launcher
-    files='font image button_image button_image_lit bar_image bar_image_lit lamp_image lamp_image_lit needle_image field_image'
+    # the font and pictures may be anywhere in the port's repository: in the download they are in data/look
+    files='font icon image button_image button_image_lit bar_image bar_image_lit lamp_image lamp_image_lit needle_image field_image'
     grep -vE "^[[:space:]]*(${files// /|})[[:space:]]*=" "$dir/theme.ini" > "$to/theme.ini" || true
     for key in $files; do
         file=$(get "$dir/theme.ini" $key)
         [ -n "$file" ] || continue
         [ -f "$dir/$file" ] || { echo "$dir/theme.ini: $key = $file is not there" >&2; exit 1; }
-        install -m 644 "$dir/$file" "$to/$(basename "$file")"
-        printf '%s = %s\n' "$key" "$(basename "$file")" >> "$to/theme.ini"
+        mkdir -p "$to/look"
+        install -m 644 "$dir/$file" "$to/look/$(basename "$file")"
+        printf '%s = look/%s\n' "$key" "$(basename "$file")" >> "$to/theme.ini"
     done
 fi
 tar -czf "$out" -C "$work" --owner=0 --group=0 "$name"

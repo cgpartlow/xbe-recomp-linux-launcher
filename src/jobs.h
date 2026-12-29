@@ -10,6 +10,7 @@ typedef struct {
     char repo[128], asset[128];    /* GitHub owner/name, and the zip in its releases (* for its version) */
     bool prerelease;               /* releases marked as pre-releases count too */
     char steamgriddb[16];          /* its number on SteamGridDB; empty: looked up by name */
+    char steam_art[64];            /* a folder beside game.ini whose make.py makes the Steam artwork here */
     char keep[512];                /* files in the zip that an update leaves alone once they exist */
     char env[32][256];             /* KEY=VALUE for the game */
     int  nenv;
@@ -28,6 +29,9 @@ typedef struct {
     char selected[64];             /* "latest" or a tag */
     char latest[64];               /* what latest means now */
     char install[LPATH];           /* the folder the port is or will be in */
+    bool steam, in_steam;          /* Steam is here; the game is in its library */
+    bool shortcut;                 /* on the desktop or in the menu */
+    bool open;                     /* the game is running, though this launcher isn't waiting for it */
     bool has_key;                  /* the player gave a SteamGridDB key */
     char installed[64], available[64];   /* the port's versions, "" if none */
 } State;
@@ -36,13 +40,16 @@ bool launcher_init(char *err, size_t cap);        /* reads game.ini, makes the f
 void state_get(State *out);
 unsigned state_serial(void);
 void set_selected(const char *tag);
+bool makes_art(void);               /* the port makes its own Steam artwork: a key is only for SteamGridDB's instead */
 bool set_key(const char *key);      /* SteamGridDB's, kept for every port; "" forgets it. False if it can't be one */
 /* Where the port is to be. A folder with other things in it gets one of its own inside. An installed port moves there. */
 bool set_install(const char *path);
+void look_for_game(void);           /* brings State.open up to date */
 const char *config_dir(void);       /* the folder game.ini is in */
 const char *log_path(void);
 
-enum { JOB_NONE, JOB_REFRESH, JOB_MORE, JOB_INSTALL, JOB_PLAY, JOB_MOVE, JOB_STEAM };
+enum { JOB_NONE, JOB_REFRESH, JOB_MORE, JOB_INSTALL, JOB_PLAY, JOB_MOVE, JOB_STEAM, JOB_UNSTEAM, JOB_UNINSTALL, JOB_STOP,
+       JOB_SHORTCUT, JOB_UNSHORTCUT, JOB_START };   /* JOB_START: plays with what is here, for the shortcut */
 bool job_start(int job);
 bool job_busy(void);
 int  job_current(void);

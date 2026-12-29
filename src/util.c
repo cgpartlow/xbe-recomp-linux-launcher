@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include <time.h>
 
@@ -14,6 +15,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -105,15 +107,22 @@ bool remove_file(const char *p)
     return unlink(p) == 0;
 }
 
+static bool is_link(const char *p)
+{
+    struct stat st;
+    return lstat(p, &st) == 0 && S_ISLNK(st.st_mode);
+}
+
 static void rm_cb(const char *name, bool isdir, void *u)
 {
     char p[LPATH];
     pjoin(p, (const char *)u, name);
-    if (isdir) remove_tree(p); else remove_file(p);
+    if (isdir && !is_link(p)) remove_tree(p); else remove_file(p);
 }
 
 bool remove_tree(const char *p)
 {
+    if (is_link(p)) return remove_file(p);           /* never what it points to */
     if (!is_dir(p)) return !is_file(p) || remove_file(p);
     list_dir(p, rm_cb, (void *)p);
     return rmdir(p) == 0;
@@ -198,10 +207,8 @@ static FILE *s_log_file;
 
 void log_init(void) { s_log_mx = SDL_CreateMutex(); }
 
-void log_file_open(const char *path)
+void log_file_open(const char *path, const char *old)
 {
-    char old[LPATH];
-    snprintf(old, sizeof old, "%s.old", path);
     remove_file(old);
     move_path(path, old);
     s_log_file = uopen(path, "w");
@@ -317,6 +324,7 @@ static void out_text(const char *s, size_t n)
 }
 
 bool run_keep_overlay;
+bool (*run_wait_on)(void);
 
 int run(const char *const *argv, const char *cwd, volatile int *cancel)
 {
@@ -353,7 +361,8 @@ int run(const char *const *argv, const char *cwd, volatile int *cancel)
     }
     close(fd[1]);
     char b[4096];
-    bool cancelled = false;
+    bool cancelled = false, ended = false;
+    int st = 0;
     for (;;) {
         struct pollfd p = { fd[0], POLLIN, 0 };
         int r = poll(&p, 1, 50);
@@ -368,13 +377,69 @@ int run(const char *const *argv, const char *cwd, volatile int *cancel)
             cancelled = true;
             kill(-pid, SIGTERM);
         }
+        if (run_wait_on) {
+            if (!ended && waitpid(pid, &st, WNOHANG) == pid) ended = true;
+            if (ended && r <= 0 && !run_wait_on()) break;
+        }
     }
     close(fd[0]);
-    int st = 0;
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    while (!ended && waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
     if (cancelled) return -2;
     if (WIFEXITED(st)) return WEXITSTATUS(st);
     return 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+}
+
+/* Whether an environment has WINEPREFIX in this folder: umu has it with a slash or the pfx in it after */
+static bool in_prefix(const char *env, size_t n, const char *prefix)
+{
+    size_t m = strlen(prefix);
+    for (const char *p = env; p < env + n; p += strlen(p) + 1)
+        if (!strncmp(p, "WINEPREFIX=", 11) && !strncmp(p + 11, prefix, m) && (!p[11 + m] || p[11 + m] == '/')) return true;
+    return false;
+}
+
+static size_t read_proc(const char *pid, const char *what, char *out, size_t cap)
+{
+    char p[64];
+    snprintf(p, sizeof p, "/proc/%.20s/%s", pid, what);
+    int fd = open(p, O_RDONLY);
+    size_t n = 0;
+    if (fd < 0) return 0;
+    for (ssize_t r; n < cap - 1 && (r = read(fd, out + n, cap - 1 - n)) > 0; ) n += (size_t)r;
+    close(fd);
+    out[n] = 0;
+    return n;
+}
+
+int prefix_programs(const char *prefix, const char *exe, int sig)
+{
+    static const size_t cap = 256 << 10;
+    char real[PATH_MAX], self[24], *b = malloc(cap);
+    int n = 0;
+    DIR *d = opendir("/proc");
+    if (!realpath(prefix, real)) snprintf(real, sizeof real, "%s", prefix);   /* /home may be a link, and umu follows it */
+    snprintf(self, sizeof self, "%d", (int)getpid());
+    for (struct dirent *e; d && b && (e = readdir(d)); ) {
+        if (!isdigit((unsigned char)e->d_name[0]) || !strcmp(e->d_name, self)) continue;
+        if (exe) {                               /* by the program's own name: umu and Proton have the game's as an argument */
+            if (!read_proc(e->d_name, "cmdline", b, cap)) continue;
+            const char *name = b;
+            for (const char *c = b; *c; c++) if (*c == '/' || *c == '\\') name = c + 1;
+            bool same = !strcasecmp(name, exe);
+            if (!same && read_proc(e->d_name, "comm", b, cap)) {     /* its first 15 letters */
+                b[strcspn(b, "\n")] = 0;
+                same = !strncasecmp(b, exe, 15) && strlen(b) == (strlen(exe) < 15 ? strlen(exe) : 15);
+            }
+            if (!same) continue;
+        }
+        size_t len = read_proc(e->d_name, "environ", b, cap);
+        if (!in_prefix(b, len, prefix) && !in_prefix(b, len, real)) continue;
+        n++;
+        if (sig) kill((pid_t)atoi(e->d_name), sig);
+    }
+    if (d) closedir(d);
+    free(b);
+    return n;
 }
 
 int run_capture(const char *const *argv, const char *cwd, char *out, size_t cap)
