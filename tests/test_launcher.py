@@ -368,6 +368,31 @@ class Launcher(unittest.TestCase):
         make.write_text("raise SystemExit('broken')")
         self.assertIn("could not be made", self.run_it("--add-to-steam"))
 
+    def test_what_steam_starts(self):
+        config = self.steam()
+        self.run_it("--install")
+        self.run_it("--add-to-steam")
+        entry = lambda: next(iter(vdf((config / "shortcuts.vdf").read_bytes()).values()))
+        copy = self.data / "games/test/launcher"
+        first = entry()
+        self.assertEqual(first["Exe"], f'"{copy}/start"')                 # the game itself, if nobody says otherwise
+        b = (config / "shortcuts.vdf").read_bytes()
+        i = b.rindex(b"LaunchOptions\0") + 14
+        (config / "shortcuts.vdf").write_bytes(b[:i] + b"A=1 %command%" + b[i:])
+        GitHub.hits.clear()
+        r = subprocess.run([copy / "start"], env={"PATH": "/usr/bin:/bin", "HOME": str(self.home), "XBE_LAUNCHER_API": self.url}, timeout=60)
+        self.assertEqual((r.returncode, self.ran()["exe"], GitHub.hits), (0, str(self.game / "Test.exe"), []))
+        # the other way, and back: only what it starts changes
+        self.assertIn("starts this launcher", self.run_it("--steam-starts", "launcher"))
+        self.assertEqual(entry(), {**first, "Exe": f'"{copy}/launcher"', "LaunchOptions": "A=1 %command%"})
+        self.run_it("--add-to-steam")                                     # bringing it up to date keeps the choice
+        self.assertEqual(entry()["Exe"], f'"{copy}/launcher"')
+        self.assertIn("starts the game", self.run_it("--steam-starts", "game"))
+        self.assertEqual(entry(), {**first, "LaunchOptions": "A=1 %command%"})
+        self.run_it("--remove-from-steam")
+        self.run_it("--steam-starts", "launcher")                         # not there yet: added so
+        self.assertEqual(entry()["Exe"], f'"{copy}/launcher"')
+
     def test_remove_from_steam(self):
         config = self.steam()
         other = lambda i: (f"\0{i}\0".encode() + b"\2appid\0" + struct.pack("<I", 0x90000001 + i) + b"\1AppName\0Other\0\0tags\0\x08\x08")
@@ -461,6 +486,22 @@ class Launcher(unittest.TestCase):
         self.assertIn("still running", self.run_it("--uninstall", code=1))
         self.assertEqual(first.wait(20), 0)
 
+    def test_asked_to_end(self):
+        """Steam's Exit game ends the launcher: the game goes with it, and can be played again"""
+        self.run_it("--install")
+        (self.data / "umu/umu-run").write_text('#!/bin/bash\n(exec -a "$1" setsid sleep 60) &\necho $! > "$HOME/pid"\nwait\n')
+        for how in ("--start", "--play"):
+            p = subprocess.Popen([LAUNCHER, how], stdout=subprocess.DEVNULL, env={
+                "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home), "XBE_LAUNCHER_API": self.url,
+                "XBE_LAUNCHER_GAME": str(self.ini)})
+            time.sleep(2)
+            game = int((self.home / "pid").read_text())
+            runs = lambda: (cmd := Path(f"/proc/{game}/cmdline")).exists() and cmd.read_bytes() != b""   # empty: ended, not collected yet
+            self.assertTrue(runs())
+            p.terminate()
+            self.assertEqual(p.wait(10), 1)
+            self.assertFalse(runs())
+
     def test_shortcut(self):
         (self.home / "Desktop").mkdir()
         self.run_it("--install")
@@ -543,7 +584,7 @@ class Launcher(unittest.TestCase):
         copy.mkdir()
         (copy / "theme.ini").write_text("old")
         subprocess.run([mine / "Test", "--create-shortcut"], env=env, check=True, capture_output=True, timeout=60)
-        self.assertEqual(sorted(p.name for p in copy.iterdir()), ["data", "launcher"])
+        self.assertEqual(sorted(p.name for p in copy.iterdir()), ["data", "launcher", "start"])
         self.assertEqual((copy / "data/look/A Font.otf").read_bytes(), b"font")
         (port / "fonts/A Font.otf").unlink()
         self.assertNotEqual(subprocess.run([Path(__file__).parent.parent / "package.sh", port / "linux", out, LAUNCHER], capture_output=True).returncode, 0)

@@ -458,6 +458,7 @@ static Uint32 s_seen, s_looked;
 static bool game_goes_on(void)
 {
     Uint32 now = SDL_GetTicks();
+    if (s_cancel) return false;                  /* end_programs closes it */
     if (!s_seen) s_seen = now;
     if (now - s_looked > 400) {
         s_looked = now;
@@ -709,13 +710,25 @@ static void art_cb(const char *name, bool isdir, void *u)
     s_copied &= make_dirs(to) && put_copy(from, to, name);
 }
 
+/* Beside the launcher's copy, and does what the shortcut does. A program of its own for Steam, so that the player's
+ * launch options there stay theirs */
+#define STARTER "start"
+static bool make_starter(const char *dir)
+{
+    static const char text[] = "#!/bin/sh\n# Starts the game without the launcher's window\nexec \"${0%/*}/launcher\" --start\n";
+    char p[LPATH];
+    pjoin(p, dir, STARTER);
+    return write_file(p, text, sizeof text - 1) && chmod(p, 0755) == 0;
+}
+
 static void look_at_steam(void)
 {
-    char config[LPATH];
-    bool here = steam_config_dir(config), in = here && steam_has(config, steam_appid(g_game.id));
+    char config[LPATH], exe[LPATH];
+    bool here = steam_config_dir(config), in = here && steam_has(config, steam_appid(g_game.id), exe);
     lock();
     s.steam = here;
     s.in_steam = in;
+    if (in) s.steam_window = !ends(exe, "/" STARTER);
     unlock();
 }
 
@@ -724,7 +737,7 @@ static void tidy_cb(const char *name, bool isdir, void *u)
 {
     char p[LPATH];
     (void)isdir;
-    if (!strcmp(name, "launcher") || !strcmp(name, "data")) return;
+    if (!strcmp(name, "launcher") || !strcmp(name, "data") || !strcmp(name, STARTER)) return;
     pjoin(p, u, name);
     remove_tree(p);
 }
@@ -738,7 +751,7 @@ static bool copy_launcher(char *exe, char *dir)
     me[n] = 0;
     pjoin(dir, s_dir, "launcher");
     pjoin(exe, dir, "launcher");
-    if (!strcmp(me, exe)) return true;
+    if (!strcmp(me, exe)) return make_starter(dir);
     pjoin(data, dir, "data");
     if (!make_dirs(data)) return false;
     pjoin(p, s_config, "game.ini");
@@ -764,14 +777,14 @@ static bool copy_launcher(char *exe, char *dir)
     }
     if (!s_copied || !put_copy(me, dir, "launcher")) return false;
     list_dir(dir, tidy_cb, dir);
-    return true;
+    return make_starter(dir);
 }
 static bool shortcut_there(void);
 /* No longer needed by either; not from under itself */
 static void drop_copy(void)
 {
     char config[LPATH], p[LPATH], me[LPATH] = "";
-    if (shortcut_there() || (steam_config_dir(config) && steam_has(config, steam_appid(g_game.id)))) return;
+    if (shortcut_there() || (steam_config_dir(config) && steam_has(config, steam_appid(g_game.id), NULL))) return;
     pjoin(p, s_dir, "launcher");
     ssize_t n = readlink("/proc/self/exe", me, sizeof me - 1);
     if (n > 0 && strncmp(me, p, strlen(p))) remove_tree(p);
@@ -944,9 +957,21 @@ static int art_from_port(const char *config, unsigned appid, bool fill)
     return r;
 }
 
+/* Its entry in Steam's list, starting what the player chose */
+static bool list_in_steam(const char *config, unsigned appid, const char *exe, const char *dir)
+{
+    char icon[LPATH], start[LPATH];
+    lock();
+    bool window = s.steam_window;
+    unlock();
+    pjoin(start, dir, STARTER);
+    if (!steam_art(config, appid, "_icon", icon)) icon[0] = 0;
+    return steam_add(config, appid, g_game.name, window ? exe : start, dir, icon);
+}
+
 static bool do_steam(void)
 {
-    char config[LPATH], exe[LPATH], dir[LPATH], icon[LPATH];
+    char config[LPATH], exe[LPATH], dir[LPATH];
     unsigned appid = steam_appid(g_game.id);
     bool art = true, key;
     int own = 0;
@@ -965,14 +990,34 @@ static bool do_steam(void)
         own = art_from_port(config, appid, key);
     }
     if (s_cancel) return false;
-    if (!steam_art(config, appid, "_icon", icon)) icon[0] = 0;
-    if (!steam_add(config, appid, g_game.name, exe, dir, icon)) FAIL("Steam's list of games could not be changed. The Log page has the details.");
+    if (!list_in_steam(config, appid, exe, dir)) FAIL("Steam's list of games could not be changed. The Log page has the details.");
     status(!art ? "Added to Steam, but SteamGridDB gave no artwork: is the key right? Restart Steam to see the game."
            : key ? "Added to Steam. Restart Steam to see it."
            : own == 3 ? "Added to Steam. For artwork, press Play and choose your game, then add it again."
            : own ? "Added to Steam, but the artwork could not be made. The Log page has the details."
            : "Added to Steam. Restart Steam to see it.");
     return true;
+}
+
+/* Another choice of what Steam starts, for a game that is there: its artwork stays as it is */
+static bool do_steam_start(void)
+{
+    char config[LPATH], exe[LPATH], dir[LPATH];
+    unsigned appid = steam_appid(g_game.id);
+    if (!steam_config_dir(config) || !steam_has(config, appid, NULL)) FAIL("%s is not in Steam.", g_game.name);
+    if (!copy_launcher(exe, dir)) FAIL("The launcher could not be copied to %s.", dir);
+    if (!list_in_steam(config, appid, exe, dir)) FAIL("Steam's list of games could not be changed. The Log page has the details.");
+    status("Steam starts %s now. Restart Steam for the change.", s.steam_window ? "this launcher" : "the game");
+    return true;
+}
+void set_steam_start(bool window)
+{
+    if (job_busy()) return;
+    lock();
+    bool in = s.in_steam;
+    s.steam_window = window;
+    unlock();
+    if (in) job_start(JOB_STEAM_START);
 }
 
 /* Out of Steam's library, with the pictures the launcher put there and its copy that Steam starts */
@@ -1266,7 +1311,7 @@ static bool do_play(void)
     return true;
 }
 
-/* Straight into the game, for the shortcut */
+/* Straight into the game, for Steam and the shortcut */
 static bool do_start(void)
 {
     if (!has_port(s_install)) FAIL("%s is not installed. Open the launcher to install it.", g_game.name);
@@ -1287,6 +1332,7 @@ static int job_thread(void *u)
     case JOB_PLAY:    ok = do_play(); break;
     case JOB_MOVE:    ok = do_move(); break;
     case JOB_STEAM:   ok = do_steam(); look_at_steam(); break;
+    case JOB_STEAM_START: ok = do_steam_start(); look_at_steam(); break;
     case JOB_UNSTEAM: ok = do_unsteam(); break;
     case JOB_UNINSTALL: ok = do_uninstall(); break;
     case JOB_STOP:    ok = do_stop(); break;
