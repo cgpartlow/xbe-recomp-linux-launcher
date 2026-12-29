@@ -1,9 +1,8 @@
-"""Runs the launcher without its window against a stand-in for GitHub, with a made-up port, GE-Proton, umu and disc."""
-import hashlib, http.server, io, json, os, struct, subprocess, sys, tarfile, tempfile, threading, unittest, zipfile
+"""Runs the launcher without its window against a stand-in for GitHub, with a made-up port, GE-Proton and umu."""
+import hashlib, http.server, io, json, os, subprocess, sys, tarfile, tempfile, threading, unittest, zipfile
 from pathlib import Path
 
 LAUNCHER = Path(os.environ.get("LAUNCHER", Path(__file__).parent.parent / "build/launcher")).resolve()
-XBE = b"XBEH" + b"the game" * 500
 
 
 def tar(files, mode="w:gz"):
@@ -22,20 +21,6 @@ def zipped(files):
         for name, data in files.items():
             z.writestr(name, data)
     return b.getvalue()
-
-
-def iso(xbe, partition=0, name=b"DEFAULT.XBE"):
-    """An XDVDFS image whose root folder has two files, the wanted one being the other's left child"""
-    def entry(left, right, sector, size, n):
-        e = struct.pack("<HHIIBB", left, right, sector, size, 0, len(n)) + n
-        return e.ljust((len(e) + 3) & ~3, b"\xff")
-    first = entry(8, 0, 60, 4, b"media.bin")
-    root = first.ljust(32, b"\xff") + entry(0, 0, 50, len(xbe), name)
-    img = bytearray(partition + 70 * 2048)
-    vol = b"MICROSOFT*XBOX*MEDIA" + struct.pack("<II", 40, len(root))
-    for at, data in ((32, vol), (40, root), (50, xbe)):
-        img[partition + at * 2048:partition + at * 2048 + len(data)] = data
-    return bytes(img)
 
 
 UMU = b"""#!/bin/sh
@@ -88,9 +73,7 @@ class Launcher(unittest.TestCase):
         self.ini = self.home / "game.ini"
         self.ini.write_text(
             "# test\nname = Test Game\nid = test\nexe = Test.exe\nrepo = me/port\nasset = Test-Port*.zip\n"
-            f"xbe_sha1 = {'0' * 40},{hashlib.sha1(XBE).hexdigest()}\nkeep = shaders.list\nenv = EXTRA=from ini\n")
-        self.disc = self.home / "My Game.iso"
-        self.disc.write_bytes(iso(XBE))
+            "keep = shaders.list\nenv = EXTRA=from ini\n")
         self.data = self.home / ".local/share/xbe-recomp"
         self.game = self.data / "games/test/game"
 
@@ -127,17 +110,16 @@ class Launcher(unittest.TestCase):
     def test_install_and_play_latest(self):
         self.run_it("--install")
         self.assertEqual((self.game / "Test.exe").read_bytes(), b"one")
-        self.run_it("--game", str(self.disc), "--play")
+        self.run_it("--play")
         r = self.ran()
         self.assertEqual(r["exe"], str(self.game / "Test.exe"))
         self.assertEqual(r["proton"], str(self.data / "proton/GE-Proton10-45"))
         self.assertEqual(r["prefix"], str(self.data / "games/test/prefix"))
         self.assertEqual((r["cwd"], r["id"], r["extra"]), (str(self.game), "umu-test", "from ini"))
-        self.assertIn("My Game.iso", (self.home / "ran").read_text())
 
     def test_picked_version_is_kept(self):
         self.run_it("--proton", "GE-Proton10-20", "--install")
-        self.run_it("--game", str(self.disc), "--play")
+        self.run_it("--play")
         self.assertTrue(self.ran()["proton"].endswith("/GE-Proton10-20"))
         self.assertFalse((self.data / "proton/GE-Proton10-45").exists())
 
@@ -146,7 +128,7 @@ class Launcher(unittest.TestCase):
         self.proton("GE-Proton11-1")
         for f in (self.data / "cache").iterdir():
             os.utime(f, (0, 0))
-        self.run_it("--game", str(self.disc), "--play")
+        self.run_it("--play")
         self.assertTrue(self.ran()["proton"].endswith("/GE-Proton11-1"))
 
     def test_steam_copy_is_used(self):
@@ -155,7 +137,7 @@ class Launcher(unittest.TestCase):
         (d / "proton").write_text("")
         self.run_it("--install")
         self.assertFalse(any("GE-Proton10-45/" in h for h in GitHub.hits))
-        self.run_it("--game", str(self.disc), "--play")
+        self.run_it("--play")
         self.assertEqual(self.ran()["proton"], str(d))
 
     def test_sha512_when_no_digest(self):
@@ -176,6 +158,8 @@ class Launcher(unittest.TestCase):
     def test_update_keeps_the_players_files(self):
         self.run_it("--install")
         (self.game / "settings.toml").write_text("mine")
+        (self.game / "assets").mkdir(exist_ok=True)
+        (self.game / "assets/game.iso").write_text("disc")
         (self.game / "shaders.list").write_text("grown")
         self.port("v1.1.0", b"two")
         self.port("v2.0.0", b"beta", prerelease=True)
@@ -186,47 +170,18 @@ class Launcher(unittest.TestCase):
         self.assertEqual((self.game / "sub/x.dll").read_bytes(), b"two")
         self.assertEqual((self.game / "settings.toml").read_text(), "mine")
         self.assertEqual((self.game / "shaders.list").read_text(), "grown")
+        self.assertEqual((self.game / "assets/game.iso").read_text(), "disc")
 
     def test_offline_after_install(self):
         self.run_it("--install")
         for f in (self.data / "cache").iterdir():
             os.utime(f, (0, 0))
-        self.run_it("--game", str(self.disc), "--play", XBE_LAUNCHER_API="http://127.0.0.1:9")
+        self.run_it("--play", XBE_LAUNCHER_API="http://127.0.0.1:9")
         self.assertTrue(self.ran()["proton"].endswith("/GE-Proton10-45"))
-
-    def test_discs(self):
-        full = self.home / "full.ISO"
-        full.write_bytes(iso(XBE, 0x18300000))
-        self.assertIn("ready", self.disc_line(full))
-        other = self.home / "other.iso"
-        other.write_bytes(iso(XBE + b"!"))
-        self.assertIn("another release", self.disc_line(other))
-        junk = self.home / "junk.iso"
-        junk.write_bytes(b"\0" * 100000)
-        self.run_it("--install")
-        self.assertIn("Choose your copy", self.run_it("--game", str(junk), "--play", code=1))
-
-    def disc_line(self, path):
-        self.run_it("--game", str(path), "--refresh")
-        log = (self.data / "games/test/launcher.log").read_text()
-        return log if "another release" in log else "ready" if "sha1" in log else log
-
-    def test_extracted_files(self):
-        d = self.home / "extracted"
-        (d / "Media").mkdir(parents=True)
-        (d / "Default.xbe").write_bytes(XBE)
-        self.run_it("--install")
-        own = self.game / "assets/own.txt"
-        own.parent.mkdir(exist_ok=True)
-        own.write_text("the player's")
-        self.run_it("--game", str(self.disc), "--play")
-        self.run_it("--game", str(d), "--play")
-        self.assertEqual(sorted(p.name for p in own.parent.iterdir()), ["Media", "default.xbe", "own.txt"])
-        self.assertEqual((d / "Default.xbe").read_bytes(), XBE)
 
     def test_crash_is_reported(self):
         self.run_it("--install")
-        self.assertIn("error (3)", self.run_it("--game", str(self.disc), "--play", code=1, GAME_EXIT="3"))
+        self.assertIn("error (3)", self.run_it("--play", code=1, GAME_EXIT="3"))
 
 
 if __name__ == "__main__":

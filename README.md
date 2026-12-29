@@ -7,12 +7,11 @@ It holds nothing about any one game. Each port brings it in with a small `game.i
 ## What the player sees
 
 - **GE-Proton version**: *Latest* (the default, which follows new releases), the last 10 releases, and **Show older versions** for the rest. Versions already in Steam's `compatibilitytools.d` are used from there.
-- **Your copy of the game**: an `.iso`, or `default.xbe` in the folder of the extracted files. It is checked against the releases the port works with. It can also be dropped on the window or put beside the launcher.
-- **Install**, **Play**, **Update**, and a **Log** page. A controller works all of it.
+- **Install**, **Play**, **Update**, **Open assets folder**, and a **Log** page. A controller works all of it.
 
 The window steps aside while the game runs, and comes back with the log if the game fails.
 
-The launcher needs SDL2, curl, tar and Python 3, and `bsdtar` or `unzip` if there is one. To choose a file with a dialog it needs `kdialog` or `zenity`.
+The launcher needs SDL2, curl, tar and Python 3, and `bsdtar` or `unzip` if there is one.
 
 ## Adding it to a port
 
@@ -24,8 +23,6 @@ The launcher needs SDL2, curl, tar and Python 3, and `bsdtar` or `unzip` if ther
    | `exe` | The port's executable in its zip |
    | `repo`, `asset` | The GitHub repository and the name of the Windows zip in its releases, with `*` for a version in it: `Game-XBERecomp*.zip` |
    | `prerelease` | `1`: pre-releases count as releases |
-   | `xbe`, `xbe_sha1` | The game program on the disc (`default.xbe` if left out), and the SHA-1s that work, separated by commas |
-   | `xbe_help` | A line on which copy is needed |
    | `keep` | Files in the zip that an update leaves alone once they exist |
    | `env` | `KEY=VALUE` for the game; can be repeated. Steam's launch options win over it |
 
@@ -46,13 +43,13 @@ In `~/.local/share/xbe-recomp` (or under `$XDG_DATA_HOME`):
 | `games/<id>/prefix` | Its Wine prefix |
 | `games/<id>/launcher.log` | The last run's log |
 
-The player's game files stay where they are: the port's `assets` folder gets links to them. Downloads are checked against the checksums their releases publish before they are installed.
+The launcher has nothing to do with the player's game files: the port finds and checks them itself, in its `assets` folder or wherever it lets the player choose. Downloads are checked against the checksums their releases publish before they are installed.
 
 ## Building
 
 `make` (needs a C compiler and SDL2's headers), then `make test`. The tests need Python 3 and use a stand-in for GitHub and Proton.
 
-Without the window: `launcher [--proton latest|GE-ProtonX-Y] [--game FILE] --refresh | --install | --play`.
+Without the window: `launcher [--proton latest|GE-ProtonX-Y] --refresh | --install | --play`.
 
 ## Credits
 

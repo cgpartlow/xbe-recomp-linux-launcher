@@ -18,7 +18,6 @@ bool  copy_file(const char *src, const char *dst);
 bool  remove_file(const char *p);
 bool  remove_tree(const char *p);
 bool  move_path(const char *src, const char *dst);
-void  sha1_hex(const unsigned char *d, size_t n, char out[41]);     /* lower-case hex */
 char *read_file(const char *p, size_t *len);
 bool  write_file(const char *p, const void *data, size_t len);
 /* calls cb for each entry of dir (not . or ..) */
@@ -47,8 +46,6 @@ int   run(const char *const *argv, const char *cwd, volatile int *cancel);
 int   run_capture(const char *const *argv, const char *cwd, char *out, size_t cap);
 /* run leaves Steam's overlay and library path in place (for the game, not for tools) */
 extern bool run_keep_overlay;
-/* A file chooser, kdialog or zenity. pattern: "*.iso *.xbe". False if cancelled or neither is there. */
-bool  pick_file(const char *title, const char *what, const char *pattern, const char *start, char *out);
 /* Opens a folder in the file manager. */
 void  open_folder(const char *p);
 int   cpu_count(void);

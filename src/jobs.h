@@ -9,9 +9,6 @@ typedef struct {
     char exe[128];                 /* the port's Windows executable, in its zip */
     char repo[128], asset[128];    /* GitHub owner/name, and the zip in its releases (* for its version) */
     bool prerelease;               /* releases marked as pre-releases count too */
-    char xbe[64];                  /* the game program on the disc: default.xbe */
-    char xbe_sha1[512];            /* the releases that work, separated by commas; empty: not checked */
-    char xbe_help[256];            /* which copy is needed, in words */
     char keep[512];                /* files in the zip that an update leaves alone once they exist */
     char env[32][256];             /* KEY=VALUE for the game */
     int  nenv;
@@ -30,17 +27,13 @@ typedef struct {
     char selected[64];             /* "latest" or a tag */
     char latest[64];               /* what latest means now */
     char installed[64], available[64];   /* the port's versions, "" if none */
-    char disc[LPATH];              /* the .iso or xbe chosen */
-    int  disc_ok;                  /* DISC_* */
 } State;
-enum { DISC_NONE, DISC_MISSING, DISC_NO_XBE, DISC_OTHER, DISC_OK };
 
 bool launcher_init(char *err, size_t cap);        /* reads game.ini, makes the folders */
 void state_get(State *out);
 unsigned state_serial(void);
-void set_disc(const char *path);
 void set_selected(const char *tag);
-const char *install_dir(void);
+const char *assets_dir(void);       /* where the port looks for the game files; made if it is not there */
 const char *log_path(void);
 
 enum { JOB_NONE, JOB_REFRESH, JOB_MORE, JOB_INSTALL, JOB_PLAY };

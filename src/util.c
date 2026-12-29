@@ -382,30 +382,6 @@ int run(const char *const *argv, const char *cwd, volatile int *cancel)
     return 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
 }
 
-/* the desktop's own dialog: kdialog (KDE, the Steam Deck's desktop), else
- * zenity (GNOME and others) */
-bool pick_file(const char *title, const char *what, const char *pattern, const char *start, char *out)
-{
-    const char *home = getenv("HOME");
-    char dir[LPATH], kf[512], zf[512];
-    snprintf(dir, sizeof dir - 1, "%s", start && *start ? start : home ? home : "/");
-    if (is_dir(dir) && dir[strlen(dir) - 1] != '/') strcat(dir, "/");
-    snprintf(kf, sizeof kf, "%s (%s)", what, pattern);
-    snprintf(zf, sizeof zf, "--file-filter=%s | %s", what, pattern);
-    const char *kd[] = { "kdialog", "--title", title, "--getopenfilename", dir, kf, NULL };
-    const char *ze[] = { "zenity", "--file-selection", "--title", title, "--filename", dir, zf, NULL };
-    const char *const *tries[] = { kd, ze };
-    for (int i = 0; i < 2; i++) {
-        char got[LPATH * 2];
-        int r = run_capture(tries[i], NULL, got, sizeof got);
-        /* the toolkit may print warnings of its own around the path */
-        for (char *l = strtok(got, "\n"); l; l = strtok(NULL, "\n"))
-            if (r == 0 && l[0] == '/' && is_file(l)) { snprintf(out, LPATH, "%s", l); return true; }
-        if (r == 0 || r == 1) return false;      /* cancelled */
-    }
-    return false;
-}
-
 void open_folder(const char *p)
 {
     char url[LPATH + 8];
@@ -425,39 +401,4 @@ int run_capture(const char *const *argv, const char *cwd, char *out, size_t cap)
     while (s_cap_len && (out[s_cap_len - 1] == '\n' || out[s_cap_len - 1] == '\r' || out[s_cap_len - 1] == ' '))
         out[--s_cap_len] = 0;
     return r;
-}
-
-/* SHA-1 (FIPS 180-4), to tell which release of a game an xbe is */
-#define ROL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
-static void sha1_block(uint32_t h[5], const unsigned char *p)
-{
-    uint32_t w[80], a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
-    for (int i = 0; i < 16; i++)
-        w[i] = (uint32_t)p[i * 4] << 24 | (uint32_t)p[i * 4 + 1] << 16 | (uint32_t)p[i * 4 + 2] << 8 | p[i * 4 + 3];
-    for (int i = 16; i < 80; i++) w[i] = ROL(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-    for (int i = 0; i < 80; i++) {
-        uint32_t f, k;
-        if (i < 20)      { f = (b & c) | (~b & d);          k = 0x5a827999; }
-        else if (i < 40) { f = b ^ c ^ d;                   k = 0x6ed9eba1; }
-        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
-        else             { f = b ^ c ^ d;                   k = 0xca62c1d6; }
-        uint32_t t = ROL(a, 5) + f + e + k + w[i];
-        e = d; d = c; c = ROL(b, 30); b = a; a = t;
-    }
-    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
-}
-
-void sha1_hex(const unsigned char *d, size_t n, char out[41])
-{
-    uint32_t h[5] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 };
-    unsigned char last[128] = { 0 };
-    size_t full = n & ~(size_t)63, rest = n - full, tail = rest < 56 ? 64 : 128;
-    for (size_t i = 0; i < full; i += 64) sha1_block(h, d + i);
-    if (rest) memcpy(last, d + full, rest);
-    last[rest] = 0x80;
-    unsigned long long bits = (unsigned long long)n * 8;
-    for (int i = 0; i < 8; i++) last[tail - 1 - i] = (unsigned char)(bits >> (i * 8));
-    sha1_block(h, last);
-    if (tail == 128) sha1_block(h, last + 64);
-    for (int i = 0; i < 5; i++) snprintf(out + i * 8, 9, "%08x", h[i]);
 }

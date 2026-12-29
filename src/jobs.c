@@ -1,5 +1,4 @@
 #include "jobs.h"
-#include "disc.h"
 #include "json.h"
 
 #include <SDL.h>
@@ -32,7 +31,13 @@ static void lock(void)   { SDL_LockMutex(s_mx); }
 static void unlock(void) { SDL_AtomicAdd(&s_serial, 1); SDL_UnlockMutex(s_mx); }
 void state_get(State *o) { SDL_LockMutex(s_mx); *o = s; SDL_UnlockMutex(s_mx); }
 unsigned state_serial(void) { return (unsigned)SDL_AtomicGet(&s_serial); }
-const char *install_dir(void) { return s_install; }
+const char *assets_dir(void)
+{
+    static char p[LPATH];
+    pjoin(p, s_install, "assets");
+    make_dirs(p);
+    return p;
+}
 const char *log_path(void) { return s_log; }
 
 /* ---- job state ---- */
@@ -98,7 +103,7 @@ static void read_ini(const char *path, void (*cb)(const char *k, const char *v))
 static void game_key(const char *k, const char *v)
 {
 #define KEY(f) if (!strcmp(k, #f)) { snprintf(g_game.f, sizeof g_game.f, "%s", v); return; }
-    KEY(name) KEY(id) KEY(exe) KEY(repo) KEY(asset) KEY(xbe) KEY(xbe_sha1) KEY(xbe_help) KEY(keep)
+    KEY(name) KEY(id) KEY(exe) KEY(repo) KEY(asset) KEY(keep)
 #undef KEY
     if (!strcmp(k, "prerelease")) g_game.prerelease = atoi(v) != 0;
     if (!strcmp(k, "env") && strchr(v, '=') && g_game.nenv < 32)
@@ -108,13 +113,12 @@ static void game_key(const char *k, const char *v)
 static void setting_key(const char *k, const char *v)
 {
     if (!strcmp(k, "proton")) snprintf(s.selected, sizeof s.selected, "%s", v);
-    if (!strcmp(k, "disc")) snprintf(s.disc, sizeof s.disc, "%s", v);
 }
 
 static void save_settings(void)
 {
-    char b[LPATH + 256];
-    int n = snprintf(b, sizeof b, "# %s launcher\nproton = %s\ndisc = %s\n", g_game.name, s.selected, s.disc);
+    char b[300];
+    int n = snprintf(b, sizeof b, "# %s launcher\nproton = %s\n", g_game.name, s.selected);
     if (!write_file(s_settings, b, (size_t)n)) logf_("Could not write %s", s_settings);
 }
 
@@ -124,108 +128,6 @@ static bool plain_name(const char *t)
     if (!*t || *t == '.' || *t == '-') return false;
     for (; *t; t++) if (!isalnum((unsigned char)*t) && !strchr(".-_+", *t)) return false;
     return true;
-}
-
-/* ---- the player's copy of the game ---- */
-static void check_disc(void)
-{
-    int r = DISC_NONE;
-    if (s.disc[0]) {
-        size_t n = 0;
-        unsigned char *d = NULL;
-        if (!is_file(s.disc)) r = DISC_MISSING;
-        else {
-            d = is_iso(s.disc) ? disc_read(s.disc, g_game.xbe, &n) : (unsigned char *)read_file(s.disc, &n);
-            if (!d || n < 4 || memcmp(d, "XBEH", 4)) r = DISC_NO_XBE;
-            else {
-                char h[41];
-                sha1_hex(d, n, h);
-                r = !g_game.xbe_sha1[0] || strcasestr(g_game.xbe_sha1, h) ? DISC_OK : DISC_OTHER;
-                logf_("Game files: %s, %s sha1 %s%s", s.disc, g_game.xbe, h, r == DISC_OK ? "" : " (another release)");
-            }
-            free(d);
-        }
-    }
-    s.disc_ok = r;
-}
-
-/* The xbe in a folder, whatever case its name is in */
-static char s_found[LPATH];
-static const char *s_find_dir;
-static bool s_find_iso;
-static void find_cb(const char *name, bool isdir, void *u)
-{
-    (void)u;
-    if (isdir || s_found[0]) return;
-    if (s_find_iso ? is_iso(name) : !strcasecmp(name, g_game.xbe)) pjoin(s_found, s_find_dir, name);
-}
-static bool find_in(const char *dir)
-{
-    s_find_dir = dir;
-    s_found[0] = 0;
-    s_find_iso = false;
-    list_dir(dir, find_cb, NULL);
-    s_find_iso = true;
-    if (!s_found[0]) list_dir(dir, find_cb, NULL);
-    return s_found[0] != 0;
-}
-
-void set_disc(const char *path)
-{
-    char p[LPATH], full[LPATH];
-    snprintf(p, sizeof p, "%s", path);
-    if (is_dir(p) && find_in(p)) snprintf(p, sizeof p, "%s", s_found);
-    lock();
-    snprintf(s.disc, sizeof s.disc, "%s", realpath(p, full) ? full : p);
-    check_disc();
-    save_settings();
-    unlock();
-}
-
-/* The port looks in its assets folder first: links there to the player's files, which stay where they are. Real files
- * a player has put in assets are left alone. */
-static bool s_link_ok;
-static void unlink_cb(const char *name, bool isdir, void *u)
-{
-    char p[LPATH];
-    struct stat st;
-    (void)isdir;
-    pjoin(p, u, name);
-    if (lstat(p, &st) == 0 && S_ISLNK(st.st_mode)) unlink(p);
-}
-typedef struct { const char *from, *to; } LinkDirs;
-static void link_cb(const char *name, bool isdir, void *u)
-{
-    LinkDirs *l = u;
-    char a[LPATH], b[LPATH];
-    (void)isdir;
-    pjoin(a, l->from, name);
-    /* the port opens it by the name it knows */
-    pjoin(b, l->to, strcasecmp(name, g_game.xbe) ? name : g_game.xbe);
-    if (symlink(a, b) != 0 && errno != EEXIST) { logf_("Could not link %s: %s", b, strerror(errno)); s_link_ok = false; }
-}
-static bool link_game(const State *st)
-{
-    char assets[LPATH], from[LPATH];
-    pjoin(assets, s_install, "assets");
-    make_dirs(assets);
-    list_dir(assets, unlink_cb, assets);
-    snprintf(from, sizeof from, "%s", st->disc);
-    char *name = strrchr(from, '/');
-    if (!name) return false;
-    *name++ = 0;
-    LinkDirs l = { *from ? from : "/", assets };
-    s_link_ok = true;
-    if (is_iso(st->disc)) link_cb(name, false, &l);
-    else list_dir(l.from, link_cb, &l);
-    /* Steam's container shares the home folder; a game elsewhere (an SD card) has to be named */
-    const char *old = getenv("PRESSURE_VESSEL_FILESYSTEMS_RO");
-    char share[LPATH * 2];
-    if (!old || !strstr(old, l.from)) {
-        snprintf(share, sizeof share, "%s%s%s", old ? old : "", old && *old ? ":" : "", l.from);
-        set_env("PRESSURE_VESSEL_FILESYSTEMS_RO", share);
-    }
-    return s_link_ok;
 }
 
 /* ---- downloads ---- */
@@ -704,13 +606,6 @@ static bool do_install(void)
 static bool do_play(void)
 {
     char tag[64], umu[LPATH], proton[LPATH], exe[LPATH], id[80];
-    State *st = malloc(sizeof *st);
-    state_get(st);
-    bool have = st->disc_ok == DISC_OK || st->disc_ok == DISC_OTHER;
-    bool linked = have && link_game(st);
-    free(st);
-    if (!have) FAIL("Choose your copy of the game first.");
-    if (!linked) FAIL("Your game files could not be linked into %s.", s_install);
     if (!wanted(tag, sizeof tag) || !install_umu(umu) || !install_proton(tag)) return false;
     refresh_proton(false);
     if (!proton_dir(tag, proton)) FAIL("%s is missing.", tag);
@@ -789,7 +684,6 @@ bool launcher_init(char *err, size_t cap)
     SDL_AtomicSet(&s_result, -1);
     exe_dir(s_base);
     if (e && *e) snprintf(p, sizeof p, "%s", e); else pjoin(p, s_base, "game.ini");
-    strcpy(g_game.xbe, "default.xbe");
     if (!is_file(p)) { snprintf(err, cap, "%s was not found. Unpack the whole download, not just the launcher.", p); return false; }
     read_ini(p, game_key);
     if (!g_game.name[0] || !plain_name(g_game.id) || !g_game.exe[0] || strchr(g_game.exe, '/') || !g_game.asset[0]) {
@@ -813,9 +707,6 @@ bool launcher_init(char *err, size_t cap)
     strcpy(s.selected, "latest");
     read_ini(s_settings, setting_key);
     if (strcmp(s.selected, "latest") && !plain_name(s.selected)) strcpy(s.selected, "latest");
-    /* a copy put beside the launcher is found by itself */
-    if (!s.disc[0] && find_in(s_base)) snprintf(s.disc, sizeof s.disc, "%s", s_found);
-    check_disc();
     read_installed();
     logf_("%s: %s", g_game.name, s_dir);
     return true;

@@ -1,4 +1,4 @@
-/* The launcher's window: pick a GE-Proton, choose the game files, install, play.
+/* The launcher's window: pick a GE-Proton, install, play.
  * What it shows about the game comes from game.ini (jobs.c). Drawn with Nuklear on SDL2. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,7 +33,6 @@ enum { TAB_PLAY, TAB_LOG, TAB_COUNT };
 static const char *const TAB_NAMES[TAB_COUNT] = { "Play", "Log" };
 static int s_tab = TAB_PLAY;
 static State s;                       /* this frame's copy */
-static char s_disc_edit[LPATH];
 static int s_show = 10;               /* how many GE-Proton releases the list shows */
 static bool s_play_pressed;
 static float s_row = 34;              /* row height, from the font */
@@ -93,15 +92,6 @@ static void line(struct nk_context *ctx, const char *what, int m, const char *te
     nk_layout_row_end(ctx);
 }
 
-static void choose_disc(void)
-{
-    char what[200], pat[80], p[LPATH];
-    snprintf(what, sizeof what, "%s disc image or %s", g_game.name, g_game.xbe);
-    snprintf(pat, sizeof pat, "*.iso *.ISO *.xbe *.XBE");
-    if (!job_busy() && pick_file("Choose your copy of the game", what, pat, s.disc, p)) set_disc(p);
-}
-
-static bool have_disc(void) { return s.disc_ok == DISC_OK || s.disc_ok == DISC_OTHER; }
 static bool have_update(void)
 {
     return s.installed[0] && s.available[0] && strcmp(s.available, "bundled") && strcmp(s.installed, s.available);
@@ -150,34 +140,8 @@ static void tab_play(struct nk_context *ctx, float h)
     if (nk_group_begin(ctx, "left", NK_WINDOW_NO_SCROLLBAR)) { proton_list(ctx, h - 30); nk_group_end(ctx); }
     if (!nk_group_begin(ctx, "right", 0)) return;
 
-    char t[LPATH + 300];
+    char t[300];
     bool busy = job_busy();
-    nk_layout_row_dynamic(ctx, s_row, 1);
-    snprintf(t, sizeof t, "Your copy of the game (.iso or %s)", g_game.xbe);
-    nk_label_colored(ctx, t, NK_TEXT_LEFT, C_HEAD);
-    nk_layout_row_begin(ctx, NK_DYNAMIC, s_row, 2);
-    nk_layout_row_push(ctx, 0.78f);
-    nk_flags ev = nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, s_disc_edit,
-                                                 sizeof s_disc_edit, nk_filter_default);
-    nk_layout_row_push(ctx, 0.22f);
-    if (button(ctx, "Choose...", !busy)) choose_disc();
-    nk_layout_row_end(ctx);
-    if ((ev & NK_EDIT_COMMITED) && !busy) set_disc(s_disc_edit);
-    if (g_game.xbe_help[0]) {
-        nk_layout_row_dynamic(ctx, s_row * 1.5f, 1);
-        nk_label_colored_wrap(ctx, g_game.xbe_help, C_DIM);
-    }
-    spacer(ctx, 6);
-
-    switch (s.disc_ok) {
-    case DISC_NONE:    snprintf(t, sizeof t, "not chosen yet"); break;
-    case DISC_MISSING: snprintf(t, sizeof t, "that file is not there"); break;
-    case DISC_NO_XBE:  snprintf(t, sizeof t, "no %s in it: not an Xbox game?", g_game.xbe); break;
-    case DISC_OTHER:   snprintf(t, sizeof t, "another version of the game: it will probably crash"); break;
-    default:           snprintf(t, sizeof t, g_game.xbe_sha1[0] ? "the right version" : "found");
-    }
-    line(ctx, "Game files", s.disc_ok == DISC_OK ? M_OK : M_NO, t);
-
     bool looking = job_current() == JOB_REFRESH;
     if (have_update()) snprintf(t, sizeof t, "%s installed, %s is out", s.installed, s.available);
     else if (s.installed[0]) snprintf(t, sizeof t, "%s", s.installed);
@@ -197,16 +161,20 @@ static void tab_play(struct nk_context *ctx, float h)
     bool can = !busy || looking;
     if (!s.installed[0]) {
         if (button(ctx, "INSTALL", !busy && s.available[0])) job_start(JOB_INSTALL);
-    } else if (button(ctx, job_game_running() ? "PLAYING" : "PLAY", can && have_disc()) || (s_pad_play && have_disc()))
+    } else if (button(ctx, job_game_running() ? "PLAYING" : "PLAY", can) || (s_pad_play && can))
         s_play_pressed = true;
     nk_layout_row_dynamic(ctx, s_row * 1.2f, 3);
     if (s.installed[0]) {
         snprintf(t, sizeof t, have_update() ? "Update to %s" : "Reinstall", s.available);
         if (button(ctx, t, !busy && s.available[0])) job_start(JOB_INSTALL);
-        if (nk_button_label(ctx, "Open folder")) open_folder(install_dir());
+        if (nk_button_label(ctx, "Open assets folder")) open_folder(assets_dir());
     }
     if (busy && !looking && !job_game_running()) { if (nk_button_label(ctx, "Cancel")) job_cancel(); }
     else if (button(ctx, "Check again", !busy)) job_start(JOB_REFRESH);
+    if (s.installed[0]) {
+        nk_layout_row_dynamic(ctx, s_row * 2.2f, 1);
+        nk_label_colored_wrap(ctx, "Your own copy of the game goes in the assets folder. The game itself says so if it can't find one.", C_DIM);
+    }
     if (s.offline) {
         nk_layout_row_dynamic(ctx, s_row, 1);
         nk_label_colored(ctx, "GitHub could not be reached: showing what is known from before.", NK_TEXT_LEFT, C_BAD);
@@ -325,15 +293,14 @@ int main(int argc, char **argv)
 {
     int job = JOB_NONE;
     char err[LPATH + 200];
-    const char *proton = NULL, *disc = NULL;
+    const char *proton = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--refresh")) job = JOB_REFRESH;
         else if (!strcmp(argv[i], "--install")) job = JOB_INSTALL;
         else if (!strcmp(argv[i], "--play")) job = JOB_PLAY;
         else if (!strcmp(argv[i], "--proton") && i + 1 < argc) proton = argv[++i];
-        else if (!strcmp(argv[i], "--game") && i + 1 < argc) disc = argv[++i];
         else {
-            printf("Usage: %s [--proton latest|GE-ProtonX-Y] [--game FILE] [--refresh | --install | --play]\n", argv[0]);
+            printf("Usage: %s [--proton latest|GE-ProtonX-Y] [--refresh | --install | --play]\n", argv[0]);
             return strcmp(argv[i], "--help") != 0;
         }
     }
@@ -350,7 +317,6 @@ int main(int argc, char **argv)
         return 1;
     }
     if (proton) set_selected(proton);
-    if (disc) set_disc(disc);
     if (job) {
         if (job != JOB_REFRESH) headless(JOB_REFRESH);   /* offline: what is here may do */
         int r = headless(job);
@@ -367,7 +333,6 @@ int main(int argc, char **argv)
     SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (!ren) { fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError()); return 1; }
-    SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
     struct nk_context *ctx = nk_sdl_init(win, ren);
     s_fctx = ctx;
     load_font(ctx, 20);
@@ -375,7 +340,6 @@ int main(int argc, char **argv)
 
     unsigned serial = 0;
     bool running = true, hidden = false, first = true, play_next = false;
-    char last_disc[LPATH] = "";
     job_start(JOB_REFRESH);
     while (running) {
         SDL_Event e;
@@ -400,7 +364,6 @@ int main(int argc, char **argv)
                     break;
                 }
                 if (e.type == SDL_QUIT) running = false;
-                else if (e.type == SDL_DROPFILE) { if (!job_busy()) set_disc(e.drop.file); SDL_free(e.drop.file); }
                 else if (e.type == SDL_CONTROLLERDEVICEADDED) {
                     for (int k = 0; k < 4; k++)
                         if (!s_pads[k]) { s_pads[k] = SDL_GameControllerOpen(e.cdevice.which); break; }
@@ -484,10 +447,6 @@ int main(int argc, char **argv)
         if (first || state_serial() != serial) {
             serial = state_serial();
             state_get(&s);
-            if (first || strcmp(last_disc, s.disc)) {
-                snprintf(s_disc_edit, sizeof s_disc_edit, "%s", s.disc);
-                snprintf(last_disc, sizeof last_disc, "%s", s.disc);
-            }
             first = false;
         }
 
