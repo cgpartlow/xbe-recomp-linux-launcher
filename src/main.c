@@ -58,6 +58,81 @@ static struct nk_color nkc(Colour c) { return nk_rgba(c.r, c.g, c.b, c.a); }
 
 #include "pad.h"
 
+/* The theme's pictures. Each is optional, and without it the part is drawn plain */
+typedef struct { SDL_Texture *t; int w, h; } Pic;
+static Pic s_image, s_button, s_button_lit, s_bar, s_bar_lit, s_lamp, s_lamp_lit, s_needle, s_field;
+
+static Pic load_pic(SDL_Renderer *ren, const char *path)
+{
+    Pic p = { 0 };
+    int n;
+    if (!path[0]) return p;
+    unsigned char *d = stbi_load(path, &p.w, &p.h, &n, 4);
+    if (!d) { logf_("theme.ini: %s could not be read: %s", path, stbi_failure_reason()); return p; }
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    SDL_Surface *f = SDL_CreateRGBSurfaceWithFormatFrom(d, p.w, p.h, 32, p.w * 4, SDL_PIXELFORMAT_RGBA32);
+    p.t = f ? SDL_CreateTextureFromSurface(ren, f) : NULL;
+    if (!p.t) logf_("theme.ini: %s could not be shown: %s", path, SDL_GetError());
+    SDL_FreeSurface(f);
+    stbi_image_free(d);
+    return p;
+}
+static void load_pics(SDL_Renderer *ren)
+{
+    const Theme *k = &g_theme;
+    s_image = load_pic(ren, k->image);
+    s_button = load_pic(ren, k->button_image);
+    s_button_lit = load_pic(ren, k->button_image_lit);
+    s_bar = load_pic(ren, k->bar_image);
+    s_bar_lit = load_pic(ren, k->bar_image_lit);
+    s_lamp = load_pic(ren, k->lamp_image);
+    s_lamp_lit = load_pic(ren, k->lamp_image_lit);
+    s_needle = load_pic(ren, k->needle_image);
+    s_field = load_pic(ren, k->field_image);
+}
+static void free_pics(void)
+{
+    Pic *all[] = { &s_image, &s_button, &s_button_lit, &s_bar, &s_bar_lit, &s_lamp, &s_lamp_lit, &s_needle, &s_field };
+    for (int i = 0; i < 9; i++) if (all[i]->t) SDL_DestroyTexture(all[i]->t);
+}
+
+/* A picture as high as r. Its two ends, each as wide as it is high, keep their shape; what is between is fitted */
+static void draw_long(struct nk_command_buffer *cb, struct nk_rect r, const Pic *p, struct nk_color tint)
+{
+    float w = (float)p->w, h = (float)p->h, end;
+    if (!p->t || w <= h * 2) return;
+    /* on whole pixels, or a line shows where they meet */
+    r = nk_rect((float)(int)r.x, (float)(int)r.y, (float)(int)r.w, (float)(int)r.h);
+    end = (float)(int)(r.h * 2 < r.w ? r.h : r.w / 2);
+    struct nk_image a = nk_subimage_ptr(p->t, (nk_ushort)p->w, (nk_ushort)p->h, nk_rect(0, 0, h, h));
+    struct nk_image b = nk_subimage_ptr(p->t, (nk_ushort)p->w, (nk_ushort)p->h, nk_rect(h, 0, w - h * 2, h));
+    struct nk_image c = nk_subimage_ptr(p->t, (nk_ushort)p->w, (nk_ushort)p->h, nk_rect(w - h, 0, h, h));
+    nk_draw_image(cb, nk_rect(r.x, r.y, end, r.h), &a, tint);
+    nk_draw_image(cb, nk_rect(r.x + end, r.y, r.w - end * 2, r.h), &b, tint);
+    nk_draw_image(cb, nk_rect(r.x + r.w - end, r.y, end, r.h), &c, tint);
+}
+
+/* A label as the buttons have it */
+static const char *shown(const char *t)
+{
+    static char b[200];
+    snprintf(b, sizeof b, "%s", t);
+    if (g_theme.capitals) for (char *c = b; *c; c++) if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
+    return b;
+}
+
+/* With pictures the one that A or a click would press is lit: the one pointed at, else the page's main one */
+static bool s_pointed, s_was_pointed, s_focus_lit;
+static bool pointed_at(struct nk_context *ctx, struct nk_rect r)
+{
+    if (s_pad_mode && s_have_focus) {
+        float dx = r.x + r.w / 2 - cxf(&s_focus), dy = r.y + r.h / 2 - cyf(&s_focus);
+        if (dx * dx + dy * dy > 9) return false;
+        s_focus_lit = true;
+    } else if (!nk_widget_is_hovered(ctx)) return false;
+    return s_pointed = true;
+}
+
 /* a green check, a red X, a small spinner while it is being made, or a dot: nothing wrong, nothing to do */
 enum { M_NO, M_OK, M_WORKING, M_NOTE };
 static void mark(struct nk_context *ctx, int m)
@@ -80,12 +155,43 @@ static void mark(struct nk_context *ctx, int m)
     }
 }
 
-static bool button(struct nk_context *ctx, const char *label, bool enabled)
+static bool button_(struct nk_context *ctx, const char *label, bool enabled, bool main)
 {
+    if (s_button.t) {
+        struct nk_rect at = nk_widget_bounds(ctx);
+        bool lit = pointed_at(ctx, at) || (main && !s_was_pointed && !s_pad_mode);
+        lit = lit && enabled && s_button_lit.t;
+        draw_long(nk_window_get_canvas(ctx), at, lit ? &s_button_lit : &s_button, nk_rgba(255, 255, 255, enabled ? 255 : 130));
+        ctx->style.button.text_normal = ctx->style.button.text_hover = nkc(lit ? g_theme.button_text_active : g_theme.button_text);
+    }
     if (!enabled) nk_widget_disable_begin(ctx);
-    bool r = nk_button_label(ctx, label) && enabled;
+    bool r = nk_button_label(ctx, shown(label)) && enabled;
     if (!enabled) nk_widget_disable_end(ctx);
     return r;
+}
+
+static bool button(struct nk_context *ctx, const char *label, bool enabled) { return button_(ctx, label, enabled, false); }
+
+/* one of a list to pick from: a circle, or the theme's lamp */
+static bool option(struct nk_context *ctx, const char *label, bool on)
+{
+    struct nk_rect at = nk_widget_bounds(ctx), clip = nk_window_get_content_region(ctx);
+    bool r = nk_option_label(ctx, label, on), seen = at.y < clip.y + clip.h && at.y + at.h > clip.y;
+    const Pic *p = on && s_lamp_lit.t ? &s_lamp_lit : &s_lamp;
+    if (s_lamp.t && seen) {
+        float h = ctx->style.font->height, side = h * 1.45f;
+        struct nk_image i = nk_image_ptr(p->t);
+        nk_draw_image(nk_window_get_canvas(ctx), nk_rect(at.x + (h - side) / 2 + 2, at.y + (at.h - side) / 2, side, side), &i,
+                      nk_rgb(255, 255, 255));
+    }
+    return r;
+}
+
+/* a line to type in */
+static nk_flags field(struct nk_context *ctx, char *text, int cap, nk_plugin_filter filter)
+{
+    draw_long(nk_window_get_canvas(ctx), nk_widget_bounds(ctx), &s_field, nk_rgb(255, 255, 255));
+    return nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, text, cap, filter);
 }
 
 static void spacer(struct nk_context *ctx, float h)
@@ -137,7 +243,7 @@ static void proton_list(struct nk_context *ctx, float h)
     nk_layout_row_dynamic(ctx, s_row, 1);
     if (busy) nk_widget_disable_begin(ctx);
     if (s.latest[0]) snprintf(t, sizeof t, "Latest (%s)", s.latest); else snprintf(t, sizeof t, "Latest");
-    if (nk_option_label(ctx, t, !strcmp(s.selected, "latest")) && strcmp(s.selected, "latest")) set_selected("latest");
+    if (option(ctx, t, !strcmp(s.selected, "latest")) && strcmp(s.selected, "latest")) set_selected("latest");
     bool seen = !strcmp(s.selected, "latest");
     for (int i = 0; i < s.nproton; i++) {
         const Proton *p = &s.proton[i];
@@ -145,9 +251,9 @@ static void proton_list(struct nk_context *ctx, float h)
         if (i >= s_show && !sel) continue;       /* the one picked always shows */
         seen |= sel;
         snprintf(t, sizeof t, "%s%s", p->tag, p->installed ? "   (installed)" : "");
-        if (nk_option_label(ctx, t, sel) && !sel) set_selected(p->tag);
+        if (option(ctx, t, sel) && !sel) set_selected(p->tag);
     }
-    if (!seen) nk_option_label(ctx, s.selected, 1);
+    if (!seen) option(ctx, s.selected, true);
     if (busy) nk_widget_disable_end(ctx);
     if (s.nproton > s_show || s.more) {
         if (button(ctx, "Show older versions", !job_busy())) {
@@ -181,16 +287,18 @@ static void tab_play(struct nk_context *ctx)
     nk_layout_row_dynamic(ctx, s_row * 1.8f, 1);
     bool can = !busy || looking;
     if (!s.installed[0]) {
-        if (button(ctx, "INSTALL", !busy && s.available[0])) job_start(JOB_INSTALL);
-    } else if (button(ctx, job_game_running() ? "PLAYING" : "PLAY", can) || (s_pad_play && can))
+        if (button_(ctx, "INSTALL", !busy && s.available[0], true)) job_start(JOB_INSTALL);
+    } else if (button_(ctx, job_game_running() ? "PLAYING" : "PLAY", can, true) || (s_pad_play && can))
         s_play_pressed = true;
     nk_layout_row_dynamic(ctx, s_row * 1.2f, 3);
     if (s.installed[0]) {
         snprintf(t, sizeof t, have_update() ? "Update to %s" : "Reinstall", s.available);
         if (button(ctx, t, !busy && s.available[0])) job_start(JOB_INSTALL);
     }
-    if (busy && !looking && !job_game_running()) { if (nk_button_label(ctx, "Cancel")) job_cancel(); }
+    if (busy && !looking && !job_game_running()) { if (button(ctx, "Cancel", true)) job_cancel(); }
     else if (button(ctx, "Check again", !busy)) job_start(JOB_REFRESH);
+    /* the artwork's screen has no room for it under the rest, where it would be out of sight */
+    if (s_image.t && s.installed[0] && button(ctx, "Add to Steam", !busy)) job_start(JOB_STEAM);
     if (s.offline) {
         nk_layout_row_dynamic(ctx, s_row, 1);
         nk_label_colored(ctx, "GitHub could not be reached: showing what is known from before.", NK_TEXT_LEFT, C_BAD);
@@ -200,8 +308,7 @@ static void tab_play(struct nk_context *ctx)
     nk_label_colored(ctx, "Install folder", NK_TEXT_LEFT, C_HEAD);
     nk_layout_row_begin(ctx, NK_DYNAMIC, s_row, 3);
     nk_layout_row_push(ctx, 0.6f);
-    nk_flags ev = nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, s_path_edit, sizeof s_path_edit,
-                                                 nk_filter_default);
+    nk_flags ev = field(ctx, s_path_edit, sizeof s_path_edit, nk_filter_default);
     nk_layout_row_push(ctx, 0.2f);
     bool differs = strcmp(s_path_edit, s.install) != 0;
     if ((button(ctx, s.installed[0] ? "Move" : "Use", differs && !busy) || (ev & NK_EDIT_COMMITED)) && differs && !busy)
@@ -225,18 +332,20 @@ static void tab_play(struct nk_context *ctx)
         if (button(ctx, "Forget key", !busy)) set_key("");
     } else {
         nk_layout_row_push(ctx, 0.6f);
-        ev = nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, s_key_edit, sizeof s_key_edit, nk_filter_ascii);
+        ev = field(ctx, s_key_edit, sizeof s_key_edit, nk_filter_ascii);
         nk_layout_row_push(ctx, 0.2f);
         if ((button(ctx, "Save key", s_key_edit[0] && !busy) || (ev & NK_EDIT_COMMITED)) && s_key_edit[0] && !busy) {
             s_key_bad = !set_key(s_key_edit);
             if (!s_key_bad) memset(s_key_edit, 0, sizeof s_key_edit);
         }
         nk_layout_row_push(ctx, 0.2f);
-        if (nk_button_label(ctx, "Get a key")) open_url("https://www.steamgriddb.com/profile/preferences/api");
+        if (button(ctx, "Get a key", true)) open_url("https://www.steamgriddb.com/profile/preferences/api");
     }
     nk_layout_row_end(ctx);
-    nk_layout_row_dynamic(ctx, s_row * 1.2f, 1);
-    if (button(ctx, "Add to Steam", !busy && s.installed[0])) job_start(JOB_STEAM);
+    if (!s_image.t) {
+        nk_layout_row_dynamic(ctx, s_row * 1.2f, 1);
+        if (button(ctx, "Add to Steam", !busy && s.installed[0])) job_start(JOB_STEAM);
+    }
     scroll_region_mark(ctx);
 }
 
@@ -279,6 +388,11 @@ static void load_font(struct nk_context *ctx, float size)
         NULL
     };
     struct nk_font_atlas *atlas;
+    if (sdl.ogl.font_tex) {                      /* the window changed size: the letters again, to fit it */
+        nk_font_atlas_clear(&sdl.atlas);
+        SDL_DestroyTexture(sdl.ogl.font_tex);
+        sdl.ogl.font_tex = NULL;
+    }
     nk_sdl_font_stash_begin(&atlas);
     struct nk_font *font = NULL;
     if (g_theme.font[0]) font = nk_font_atlas_add_from_file(atlas, g_theme.font, size, NULL);
@@ -287,7 +401,7 @@ static void load_font(struct nk_context *ctx, float size)
     if (!font) font = nk_font_atlas_add_default(atlas, size, NULL);
     nk_sdl_font_stash_end();
     nk_style_set_font(ctx, &font->handle);
-    s_row = size + 14;
+    s_row = size * g_theme.row_height;
 }
 
 static void style(struct nk_context *ctx, bool image)
@@ -318,31 +432,31 @@ static void style(struct nk_context *ctx, bool image)
     ctx->style.selectable.text_normal = ctx->style.selectable.text_hover = ctx->style.selectable.text_pressed = nkc(k->button_text);
     ctx->style.selectable.text_normal_active = ctx->style.selectable.text_hover_active =
         ctx->style.selectable.text_pressed_active = nkc(k->button_text_active);
-}
-
-/* The artwork, and the size it was made at */
-static SDL_Texture *s_image;
-static int s_iw, s_ih;
-static void load_image(SDL_Renderer *ren)
-{
-    int n;
-    if (!g_theme.image[0]) return;
-    unsigned char *d = stbi_load(g_theme.image, &s_iw, &s_ih, &n, 4);
-    if (!d) { logf_("theme.ini: %s could not be read: %s", g_theme.image, stbi_failure_reason()); return; }
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
-    SDL_Surface *f = SDL_CreateRGBSurfaceWithFormatFrom(d, s_iw, s_ih, 32, s_iw * 4, SDL_PIXELFORMAT_RGBA32);
-    s_image = f ? SDL_CreateTextureFromSurface(ren, f) : NULL;
-    if (!s_image) logf_("theme.ini: the image could not be shown: %s", SDL_GetError());
-    SDL_FreeSurface(f);
-    stbi_image_free(d);
+    if (s_button.t) {                            /* the pictures are drawn first, under the words */
+        struct nk_style_item clear = nk_style_item_color(none);
+        ctx->style.button.normal = ctx->style.button.hover = ctx->style.button.active = clear;
+        ctx->style.button.border = 0;
+        ctx->style.button.text_active = nkc(k->button_text_active);
+        ctx->style.selectable.normal = ctx->style.selectable.hover = ctx->style.selectable.pressed = clear;
+        ctx->style.selectable.normal_active = ctx->style.selectable.hover_active = ctx->style.selectable.pressed_active = clear;
+    }
+    if (s_field.t) {
+        ctx->style.edit.normal = ctx->style.edit.hover = ctx->style.edit.active = nk_style_item_color(none);
+        ctx->style.edit.border = 0;
+        ctx->style.edit.padding = nk_vec2(8, 2);
+    }
+    if (image) ctx->style.window.spacing.y = 4;  /* the artwork's screen is smaller than the window */
+    if (s_lamp.t)
+        ctx->style.option.normal = ctx->style.option.hover = ctx->style.option.active =
+            ctx->style.option.cursor_normal = ctx->style.option.cursor_hover = nk_style_item_color(none);
 }
 
 /* Where things go: over the artwork as theme.ini says, whatever size the window is; else to the window's edges */
-typedef struct { struct nk_rect image, title, tabs, list, main, status; } Places;
+typedef struct { struct nk_rect image, title, tabs, list, main, status, gauge; } Places;
 static struct nk_rect on_image(const Places *p, Box b, struct nk_rect plain)
 {
-    float k = p->image.w / (float)s_iw;
-    if (!s_image || b.w <= 0) return plain;
+    float k = p->image.w / (float)s_image.w;
+    if (!s_image.t || b.w <= 0) return plain;
     return nk_rect(p->image.x + b.x * k, p->image.y + b.y * k, b.w * k, b.h * k);
 }
 static Places places(float w, float h)
@@ -350,15 +464,16 @@ static Places places(float w, float h)
     Places p;
     float top = s_row * 1.3f + 16, foot = s_row + 12, left = 0.29f * w < 370 ? 0.29f * w : 370;
     p.image = nk_rect(0, 0, w, h);
-    if (s_image) {
-        float k = w / (float)s_iw < h / (float)s_ih ? w / (float)s_iw : h / (float)s_ih;
-        p.image = nk_rect((w - (float)s_iw * k) / 2, (h - (float)s_ih * k) / 2, (float)s_iw * k, (float)s_ih * k);
+    if (s_image.t) {
+        float k = w / (float)s_image.w < h / (float)s_image.h ? w / (float)s_image.w : h / (float)s_image.h;
+        p.image = nk_rect((w - (float)s_image.w * k) / 2, (h - (float)s_image.h * k) / 2, (float)s_image.w * k, (float)s_image.h * k);
     }
     p.title  = on_image(&p, g_theme.title,  nk_rect(16, 8, w * 0.65f, s_row * 1.3f));
     p.tabs   = on_image(&p, g_theme.tabs,   nk_rect(w * 0.7f, 8, w * 0.3f - 16, s_row * 1.3f));
     p.list   = on_image(&p, g_theme.list,   nk_rect(8, top, left, h - top - foot));
     p.main   = on_image(&p, g_theme.main,   nk_rect(left + 16, top, w - left - 24, h - top - foot));
     p.status = on_image(&p, g_theme.status, nk_rect(16, h - foot, w - 32, s_row));
+    p.gauge  = on_image(&p, g_theme.gauge,  nk_rect(0, 0, 0, 0));
     return p;
 }
 static void place(struct nk_context *ctx, struct nk_rect r) { nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, r)); }
@@ -371,24 +486,62 @@ static void draw_status(struct nk_context *ctx, float h)
     if (pr >= 0) {
         nk_layout_row_dynamic(ctx, h, 2);
         nk_size cur = (nk_size)(pr * 1000);
-        nk_progress(ctx, &cur, 1000, nk_false);
+        struct nk_rect r;
+        if (!s_bar.t) nk_progress(ctx, &cur, 1000, nk_false);
+        else if (nk_widget(&r, ctx)) {
+            struct nk_command_buffer *cb = nk_window_get_canvas(ctx);
+            struct nk_rect clip = cb->clip;
+            draw_long(cb, r, &s_bar, nk_rgb(255, 255, 255));
+            nk_push_scissor(cb, nk_rect(r.x, clip.y, r.h * 0.55f + (r.w - r.h * 1.1f) * pr, clip.h));
+            draw_long(cb, r, &s_bar_lit, nk_rgb(255, 255, 255));
+            nk_push_scissor(cb, clip);
+        }
         size_t n = strlen(t);
         snprintf(t + n, sizeof t - n, "  %d%%", (int)(pr * 100));
     } else nk_layout_row_dynamic(ctx, h, 1);
     nk_label_colored(ctx, t, NK_TEXT_LEFT, job_busy() ? C_HEAD : job_result() == 0 ? C_BAD : C_DIM);
 }
 
+/* The gauge's needle, on a spring: how much of a download is done, else full once there is something to play.
+ * The scale runs from the lower left over the top to the lower right. True while it moves. */
+static bool draw_needle(SDL_Renderer *ren, struct nk_rect g)
+{
+    static float at, speed;
+    static Uint32 last;
+    float pr = job_progress(), to = pr >= 0 ? pr : s.installed[0] ? 1.0f : 0.0f;
+    Uint32 now = SDL_GetTicks();
+    float left = last ? (float)(now - last) / 1000.0f : 0;
+    last = now;
+    if (!s_needle.t || g.w <= 0) return false;
+    for (left = left < 0.1f ? left : 0.1f; left > 0; left -= 0.004f) {
+        speed += ((to - at) * 240 - speed * 14) * 0.004f;
+        at += speed * 0.004f;
+    }
+    if (at < -0.02f || at > 1.02f) { at = at < 0 ? -0.02f : 1.02f; speed = 0; }     /* against its stop */
+    float h = g.w * (float)s_needle.h / (float)s_needle.w;
+    SDL_FRect r = { g.x, g.y + (g.h - h) / 2, g.w, h };
+    SDL_RenderCopyExF(ren, s_needle.t, NULL, &r, 144.0 + 252.0 * (double)at, NULL, SDL_FLIP_NONE);
+    return speed > 0.01f || speed < -0.01f || to - at > 0.002f || at - to > 0.002f;
+}
+
 static void draw(struct nk_context *ctx, const Places *p)
 {
     const nk_flags bare = NK_WINDOW_NO_SCROLLBAR;
     nk_layout_space_begin(ctx, NK_STATIC, 1, 6);
-    place(ctx, p->title);
-    nk_label_colored(ctx, g_game.name, NK_TEXT_LEFT, C_HEAD);
+    if (!g_theme.no_title) {
+        place(ctx, p->title);
+        nk_label_colored(ctx, g_game.name, NK_TEXT_LEFT, C_HEAD);
+    }
     for (int i = 0; i < TAB_COUNT; i++) {
         float w = p->tabs.w / TAB_COUNT;
         nk_bool sel = s_tab == i;
         place(ctx, nk_rect(p->tabs.x + w * (float)i, p->tabs.y, w - 4, p->tabs.h));
-        if (nk_selectable_label(ctx, TAB_NAMES[i], NK_TEXT_CENTERED, &sel)) s_tab = i;
+        if (s_button.t) {
+            struct nk_rect at = nk_widget_bounds(ctx);
+            pointed_at(ctx, at);
+            draw_long(nk_window_get_canvas(ctx), at, sel ? &s_button_lit : &s_button, nk_rgb(255, 255, 255));
+        }
+        if (nk_selectable_label(ctx, shown(TAB_NAMES[i]), NK_TEXT_CENTERED, &sel)) s_tab = i;
     }
     place(ctx, p->list);
     if (nk_group_begin(ctx, "left", bare)) { proton_list(ctx, p->list.h); nk_group_end(ctx); }
@@ -477,9 +630,9 @@ int main(int argc, char **argv)
     if (!ren) { fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError()); return 1; }
     struct nk_context *ctx = nk_sdl_init(win, ren);
     s_fctx = ctx;
-    load_font(ctx, g_theme.font_size);
-    load_image(ren);
-    style(ctx, s_image != NULL);
+    load_pics(ren);
+    float letters = 0;
+    bool moving = false;
 
     unsigned serial = 0;
     char shown_path[LPATH] = "";
@@ -497,7 +650,7 @@ int main(int argc, char **argv)
         static bool have_pending;
         bool got;
         if (have_pending) { e = pending; have_pending = false; got = true; }
-        else got = SDL_WaitEventTimeout(&e, s_pad_busy ? 16 : job_busy() ? 33 : 250);   /* idle, but follow a job's log */
+        else got = SDL_WaitEventTimeout(&e, s_pad_busy || moving ? 16 : job_busy() ? 33 : 250);   /* idle, but follow a job's log */
         if (got) {
             do {
                 if (e.type == SDL_MOUSEBUTTONDOWN && !have_pending &&
@@ -608,18 +761,26 @@ int main(int argc, char **argv)
 
         int w, h;
         SDL_GetWindowSize(win, &w, &h);
+        /* over artwork the letters are in its pixels, and grow with it */
+        float size = g_theme.font_size;
+        if (s_image.t) size *= SDL_min((float)w / (float)s_image.w, (float)h / (float)s_image.h);
+        size = SDL_max(12.0f, (float)(int)(size + 0.5f));
+        if (size != letters) { load_font(ctx, letters = size); style(ctx, s_image.t != NULL); }
+        s_was_pointed = s_pointed;
+        s_pointed = s_focus_lit = false;
         Places at = places((float)w, (float)h);
         if (nk_begin(ctx, "window", nk_rect(0, 0, (float)w, (float)h), NK_WINDOW_NO_SCROLLBAR)) draw(ctx, &at);
         nk_end(ctx);
 
         SDL_SetRenderDrawColor(ren, g_theme.background.r, g_theme.background.g, g_theme.background.b, 255);
         SDL_RenderClear(ren);
-        if (s_image) {
+        if (s_image.t) {
             SDL_FRect r = { at.image.x, at.image.y, at.image.w, at.image.h };
-            SDL_RenderCopyF(ren, s_image, NULL, &r);
+            SDL_RenderCopyF(ren, s_image.t, NULL, &r);
         }
+        moving = draw_needle(ren, at.gauge);
         nk_sdl_render(NK_ANTI_ALIASING_ON);
-        if (s_pad_mode && s_have_focus) {
+        if (s_pad_mode && s_have_focus && !s_focus_lit) {
             SDL_Rect r = { (int)s_focus.x - 3, (int)s_focus.y - 3, (int)s_focus.w + 6, (int)s_focus.h + 6 };
             SDL_SetRenderDrawColor(ren, g_theme.accent.r, g_theme.accent.g, g_theme.accent.b, 255);
             for (int k = 0; k < 3; k++) {
@@ -645,7 +806,7 @@ int main(int argc, char **argv)
         job_cancel();
         while (job_busy()) SDL_Delay(20);
     }
-    if (s_image) SDL_DestroyTexture(s_image);
+    free_pics();
     nk_sdl_shutdown();
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);

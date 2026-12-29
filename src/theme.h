@@ -14,7 +14,11 @@ typedef struct {
     float font_size;
     char  image[LPATH];                             /* a PNG or JPEG the window is drawn over, "" for none */
     Box   title, tabs, list, main, status;          /* on the image, in its pixels; w 0: not given */
-    float rounding;
+    bool  no_title, capitals;                       /* the image has the name already; buttons in capitals */
+    char  button_image[LPATH], button_image_lit[LPATH], bar_image[LPATH], bar_image_lit[LPATH];
+    char  lamp_image[LPATH], lamp_image_lit[LPATH], needle_image[LPATH], field_image[LPATH];
+    Box   gauge;                                    /* where the needle turns */
+    float rounding, row_height;                     /* row_height: in sizes of the font */
 } Theme;
 extern Theme g_theme;
 void theme_load(const char *dir);

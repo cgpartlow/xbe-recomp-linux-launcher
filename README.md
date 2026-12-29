@@ -39,11 +39,20 @@ The port's repository gets a folder, `linux`, with two files. None of the launch
 | `background`, `panel`, `border` | The window, the list and log, and the lines around things |
 | `button`, `button_hover`, `button_active`, `button_text`, `button_text_active` | The buttons and tabs |
 | `rounding` | How round the buttons' corners are, in pixels |
-| `font`, `font_size` | A `.ttf` or `.otf`, and its size in pixels (20) |
+| `font`, `font_size` | A `.ttf` or `.otf`, and its size in pixels (20). With an image, in the image's pixels: the letters grow with the window |
+| `row_height` | How high a row is, in sizes of the font (1.7) |
+| `capitals` | `1`: the words on buttons and tabs in capitals |
 | `image` | A PNG or JPEG that the window is drawn over. It is fitted to the window |
-| `title`, `tabs`, `list`, `main`, `status` | With an image, where each part goes on it: `left top width height`, in the image's pixels |
+| `title`, `tabs`, `list`, `main`, `status` | With an image, where each part goes on it: `left top width height`, in the image's pixels. `title = none` when the image has the name on it |
+| `button_image`, `button_image_lit` | Buttons and tabs, and the one a click or A would press |
+| `bar_image`, `bar_image_lit` | The progress bar, empty and full |
+| `lamp_image`, `lamp_image_lit` | The versions in the list, and the one picked |
+| `field_image` | What a line to type in is drawn over |
+| `needle_image`, `gauge` | A gauge's needle pointing right, the pin in the middle of its picture, and where on the image it turns (a square). It shows how much of a download is done, and stands at full once the port is installed |
 
-`font` and `image` can point elsewhere in the port's repository, such as `../fonts/Eden Mills Bd.otf`: packing copies them.
+The buttons', the bar's and the fields' pictures are fitted to any length: their ends, each as wide as the picture is high, keep their shape.
+
+The font and pictures can be elsewhere in the port's repository, such as `../fonts/Eden Mills Bd.otf`: packing copies them. [Gunvalkyrie's](https://github.com/cgpartlow/Gunvalkyrie-XBERecomp/tree/main/linux) theme uses all of this.
 
 **3. The download.** This workflow in the port's repository, `.github/workflows/linux.yml`, makes `<Game>-XBERecomp-Linux.tar.gz` and attaches it to each release as it is published:
 

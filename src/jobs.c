@@ -619,11 +619,12 @@ static bool do_move(void)
 }
 
 /* ---- Steam ---- */
-static char s_theme_files[2][LPATH];
+static char s_theme_files[16][LPATH];             /* the font, and every picture: image, ..._image, ..._image_lit */
+static int s_ntheme;
 static void theme_key(const char *k, const char *v)
 {
-    if (!strcmp(k, "font")) snprintf(s_theme_files[0], LPATH, "%s", v);
-    if (!strcmp(k, "image")) snprintf(s_theme_files[1], LPATH, "%s", v);
+    if (s_ntheme < 16 && (!strcmp(k, "font") || !strcmp(k, "image") || ends(k, "_image") || ends(k, "_image_lit")))
+        snprintf(s_theme_files[s_ntheme++], LPATH, "%s", v);
 }
 static bool put_copy(const char *src, const char *dir, const char *name)
 {
@@ -648,10 +649,10 @@ static bool copy_launcher(char *exe, char *dir)
     pjoin(p, s_config, "game.ini");
     if (!put_copy(p, dir, "game.ini")) return false;
     pjoin(p, s_config, "theme.ini");
-    s_theme_files[0][0] = s_theme_files[1][0] = 0;
+    s_ntheme = 0;
     read_ini(p, theme_key);
     if (!put_copy(p, dir, "theme.ini")) return false;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < s_ntheme; i++) {
         const char *f = s_theme_files[i];
         if (!*f || strchr(f, '/')) continue;     /* packed ones are beside theme.ini */
         pjoin(p, s_config, f);

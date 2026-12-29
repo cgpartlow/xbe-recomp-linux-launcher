@@ -277,6 +277,9 @@ class Launcher(unittest.TestCase):
         before = b"\0shortcuts\0" + other + b"\x08\x08"
         (config / "shortcuts.vdf").write_bytes(before)
         self.run_it("--install")
+        (self.home / "theme.ini").write_text("font = a.otf\nimage = back.png\nbutton_image_lit = lit.png\ncapitals = 1\n")
+        for f in ("a.otf", "back.png", "lit.png"):
+            (self.home / f).write_text(f)
         self.run_it("--add-to-steam")
         v = vdf((config / "shortcuts.vdf").read_bytes())
         self.assertEqual((config / "shortcuts.vdf.bak").read_bytes(), before)
@@ -286,6 +289,8 @@ class Launcher(unittest.TestCase):
         exe = Path(v["1"]["Exe"].strip('"'))
         self.assertTrue(os.access(exe, os.X_OK))
         self.assertEqual((exe.parent / "game.ini").read_text(), self.ini.read_text())
+        for f in ("a.otf", "back.png", "lit.png"):
+            self.assertEqual((exe.parent / f).read_text(), f)
         self.assertFalse(any("/sgdb/" in h for h in GitHub.hits))
         # again: no second entry, and the player's launch options stay
         b = (config / "shortcuts.vdf").read_bytes()
