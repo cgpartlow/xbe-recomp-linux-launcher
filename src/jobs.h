@@ -7,7 +7,7 @@
 typedef struct {
     char name[128], id[64];        /* shown; folder name */
     char exe[128];                 /* the port's Windows executable, in its zip */
-    char repo[128], asset[128];    /* GitHub owner/name, and the zip in its releases */
+    char repo[128], asset[128];    /* GitHub owner/name, and the zip in its releases (* for its version) */
     bool prerelease;               /* releases marked as pre-releases count too */
     char xbe[64];                  /* the game program on the disc: default.xbe */
     char xbe_sha1[512];            /* the releases that work, separated by commas; empty: not checked */

@@ -22,7 +22,7 @@ The launcher needs SDL2, curl, tar and Python 3, and `bsdtar` or `unzip` if ther
    |---|---|
    | `name`, `id` | The game's name, and a short name for its folder |
    | `exe` | The port's executable in its zip |
-   | `repo`, `asset` | The GitHub repository and the name of the Windows zip in its releases |
+   | `repo`, `asset` | The GitHub repository and the name of the Windows zip in its releases, with `*` for a version in it: `Game-XBERecomp*.zip` |
    | `prerelease` | `1`: pre-releases count as releases |
    | `xbe`, `xbe_sha1` | The game program on the disc (`default.xbe` if left out), and the SHA-1s that work, separated by commas |
    | `xbe_help` | A line on which copy is needed |
@@ -33,7 +33,7 @@ The launcher needs SDL2, curl, tar and Python 3, and `bsdtar` or `unzip` if ther
 
 Keep the Linux download a `.tar.gz`: a port's own updater may take any `.zip` in the release for the Windows one.
 
-To ship a download that needs no second one for the port itself, put the port's zip beside the launcher, under the name in `asset`. It is used when GitHub can't be reached.
+To ship a download that needs no second one for the port itself, put the port's zip beside the launcher, under a name that fits `asset`. It is used when GitHub can't be reached.
 
 ## Where things go
 

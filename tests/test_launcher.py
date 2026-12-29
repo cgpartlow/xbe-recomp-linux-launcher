@@ -87,7 +87,7 @@ class Launcher(unittest.TestCase):
         self.port("v1.0.0", b"one")
         self.ini = self.home / "game.ini"
         self.ini.write_text(
-            "# test\nname = Test Game\nid = test\nexe = Test.exe\nrepo = me/port\nasset = Test-Port.zip\n"
+            "# test\nname = Test Game\nid = test\nexe = Test.exe\nrepo = me/port\nasset = Test-Port*.zip\n"
             f"xbe_sha1 = {'0' * 40},{hashlib.sha1(XBE).hexdigest()}\nkeep = shaders.list\nenv = EXTRA=from ini\n")
         self.disc = self.home / "My Game.iso"
         self.disc.write_bytes(iso(XBE))
@@ -111,7 +111,7 @@ class Launcher(unittest.TestCase):
             f"{tag}.sha512sum": f"{'0' * 128 if bad else hashlib.sha512(data).hexdigest()}  {tag}.tar.gz\n".encode()}, digest)
 
     def port(self, tag, body, **more):
-        self.release("me/port", tag, {"Test-Port.zip": zipped({
+        self.release("me/port", tag, {"notes.zip": b"no", f"Test-Port.{tag}.zip": zipped({
             "Test.exe": body, "version.txt": tag[1:].encode(), "assets/": b"", "shaders.list": body, "sub/x.dll": body})}, **more)
 
     def run_it(self, *args, code=0, **env):
@@ -169,7 +169,7 @@ class Launcher(unittest.TestCase):
         self.assertFalse((self.data / "proton/GE-Proton11-1").exists())
 
     def test_damaged_port_is_refused(self):
-        GitHub.files["/dl/me/port/v1.0.0/Test-Port.zip"] += b"x"
+        GitHub.files["/dl/me/port/v1.0.0/Test-Port.v1.0.0.zip"] += b"x"
         self.assertIn("did not download correctly", self.run_it("--install", code=1))
         self.assertFalse(self.game.exists())
 

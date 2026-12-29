@@ -5,6 +5,7 @@
 #include <SDL.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fnmatch.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -554,7 +555,7 @@ static bool find_port(Port *p, bool force)
         for (const char *a = js_first(js_get(r, "assets")); a; a = js_next(a)) {
             char n[200];
             js_str(js_get(a, "name"), n, sizeof n);
-            if (strcmp(n, g_game.asset)) continue;
+            if (fnmatch(g_game.asset, n, 0)) continue;
             js_str(js_get(r, "tag_name"), p->tag, sizeof p->tag);
             js_str(js_get(a, "browser_download_url"), p->url, sizeof p->url);
             js_str(js_get(a, "digest"), p->digest, sizeof p->digest);
@@ -566,7 +567,19 @@ static bool find_port(Port *p, bool force)
 }
 
 /* The port's zip packed with the launcher, for a download that needs no second one */
-static bool bundled(char *out) { pjoin(out, s_base, g_game.asset); return is_file(out); }
+static char s_bundled[LPATH];
+static void bundled_cb(const char *name, bool isdir, void *u)
+{
+    (void)u;
+    if (!isdir && !fnmatch(g_game.asset, name, 0)) pjoin(s_bundled, s_base, name);
+}
+static bool bundled(char *out)
+{
+    s_bundled[0] = 0;
+    list_dir(s_base, bundled_cb, NULL);
+    snprintf(out, LPATH, "%s", s_bundled);
+    return s_bundled[0] != 0;
+}
 
 static void refresh_port(bool force)
 {
@@ -779,7 +792,7 @@ bool launcher_init(char *err, size_t cap)
     strcpy(g_game.xbe, "default.xbe");
     if (!is_file(p)) { snprintf(err, cap, "%s was not found. Unpack the whole download, not just the launcher.", p); return false; }
     read_ini(p, game_key);
-    if (!g_game.name[0] || !plain_name(g_game.id) || !g_game.exe[0] || strchr(g_game.exe, '/') || !plain_name(g_game.asset)) {
+    if (!g_game.name[0] || !plain_name(g_game.id) || !g_game.exe[0] || strchr(g_game.exe, '/') || !g_game.asset[0]) {
         snprintf(err, cap, "%s needs name, id, exe and asset.", p);
         return false;
     }
