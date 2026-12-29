@@ -292,11 +292,20 @@ nk_sdl_handle_grab(void)
     }
 }
 
+/* xbe-recomp launcher: a letter's press and release within one frame count as its Ctrl shortcut to Nuklear, even with
+ * neither down: typing fast, e jumped to the end of the line and v pasted. Only real shortcuts are passed on. */
+static void nk_sdl_ctrl_key(struct nk_context *ctx, enum nk_keys key, int down, int ctrl)
+{
+    if (down && ctrl) nk_input_key(ctx, key, 1);
+    else if (!down && ctx->input.keyboard.keys[key].down) nk_input_key(ctx, key, 0);
+}
+
 NK_API int
 nk_sdl_handle_event(SDL_Event *evt)
 {
     struct nk_context *ctx = &sdl.ctx;
-    int ctrl_down = SDL_GetModState() & KMOD_CTRL;
+    /* xbe-recomp launcher: as it was at the key's press, not now that later events are in too */
+    int ctrl_down = (evt->type == SDL_KEYDOWN || evt->type == SDL_KEYUP) && (evt->key.keysym.mod & KMOD_CTRL);
     static int insert_toggle = 0;
 
     switch(evt->type)
@@ -336,13 +345,13 @@ nk_sdl_handle_event(SDL_Event *evt)
                     case SDLK_F10:       nk_input_key(ctx, NK_KEY_F10, down); break;
                     case SDLK_F11:       nk_input_key(ctx, NK_KEY_F11, down); break;
                     case SDLK_F12:       nk_input_key(ctx, NK_KEY_F12, down); break;
-                    case SDLK_z:         nk_input_key(ctx, NK_KEY_TEXT_UNDO, down && ctrl_down); break;
-                    case SDLK_r:         nk_input_key(ctx, NK_KEY_TEXT_REDO, down && ctrl_down); break;
-                    case SDLK_c:         nk_input_key(ctx, NK_KEY_COPY, down && ctrl_down); break;
-                    case SDLK_v:         nk_input_key(ctx, NK_KEY_PASTE, down && ctrl_down); break;
-                    case SDLK_x:         nk_input_key(ctx, NK_KEY_CUT, down && ctrl_down); break;
-                    case SDLK_b:         nk_input_key(ctx, NK_KEY_TEXT_LINE_START, down && ctrl_down); break;
-                    case SDLK_e:         nk_input_key(ctx, NK_KEY_TEXT_LINE_END, down && ctrl_down); break;
+                    case SDLK_z:         nk_sdl_ctrl_key(ctx, NK_KEY_TEXT_UNDO, down, ctrl_down); break;
+                    case SDLK_r:         nk_sdl_ctrl_key(ctx, NK_KEY_TEXT_REDO, down, ctrl_down); break;
+                    case SDLK_c:         nk_sdl_ctrl_key(ctx, NK_KEY_COPY, down, ctrl_down); break;
+                    case SDLK_v:         nk_sdl_ctrl_key(ctx, NK_KEY_PASTE, down, ctrl_down); break;
+                    case SDLK_x:         nk_sdl_ctrl_key(ctx, NK_KEY_CUT, down, ctrl_down); break;
+                    case SDLK_b:         nk_sdl_ctrl_key(ctx, NK_KEY_TEXT_LINE_START, down, ctrl_down); break;
+                    case SDLK_e:         nk_sdl_ctrl_key(ctx, NK_KEY_TEXT_LINE_END, down, ctrl_down); break;
                     case SDLK_UP:        nk_input_key(ctx, NK_KEY_UP, down); break;
                     case SDLK_DOWN:      nk_input_key(ctx, NK_KEY_DOWN, down); break;
                     case SDLK_ESCAPE:    nk_input_key(ctx, NK_KEY_TEXT_RESET_MODE, down); break;
@@ -355,8 +364,7 @@ nk_sdl_handle_event(SDL_Event *evt)
                         }
                         break;
                     case SDLK_a:
-                        if (ctrl_down)
-                            nk_input_key(ctx,NK_KEY_TEXT_SELECT_ALL, down);
+                        nk_sdl_ctrl_key(ctx, NK_KEY_TEXT_SELECT_ALL, down, ctrl_down);
                         break;
                     case SDLK_LEFT:
                         if (ctrl_down)

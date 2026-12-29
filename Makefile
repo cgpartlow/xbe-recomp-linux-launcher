@@ -7,7 +7,7 @@ OBJ     := $(patsubst src/%.c,build/%.o,$(wildcard src/*.c))
 
 build/launcher: $(OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
-build/%.o: src/%.c $(wildcard src/*.h)
+build/%.o: src/%.c $(wildcard src/*.h third_party/*/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c -o $@ $<
 test: build/launcher
