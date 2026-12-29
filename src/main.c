@@ -1,5 +1,5 @@
-/* The launcher's window: pick a GE-Proton, install, play.
- * What it shows about the game comes from game.ini (jobs.c). Drawn with Nuklear on SDL2. */
+/* The launcher's window: pick a GE-Proton, install, play. Drawn with Nuklear on SDL2.
+ * What it says about the game comes from game.ini (jobs.c), how it looks from theme.ini (theme.c). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +26,19 @@ static void focus_hook(float x, float y, float w, float h, int kind, float frac,
 #include "nuklear_sdl_renderer.h"
 #pragma GCC diagnostic pop
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#include "stb_image.h"
+#pragma GCC diagnostic pop
+
 #include "jobs.h"
+#include "theme.h"
 #include "util.h"
 
 enum { TAB_PLAY, TAB_LOG, TAB_COUNT };
@@ -36,10 +48,11 @@ static State s;                       /* this frame's copy */
 static int s_show = 10;               /* how many GE-Proton releases the list shows */
 static bool s_play_pressed;
 static float s_row = 34;              /* row height, from the font */
-static const struct nk_color C_OK   = { 120, 220, 120, 255 };
-static const struct nk_color C_BAD  = { 240, 130, 110, 255 };
-static const struct nk_color C_DIM  = { 165, 165, 175, 255 };
-static const struct nk_color C_HEAD = { 255, 205, 60, 255 };
+static struct nk_color nkc(Colour c) { return nk_rgba(c.r, c.g, c.b, c.a); }
+#define C_OK   nkc(g_theme.good)
+#define C_BAD  nkc(g_theme.bad)
+#define C_DIM  nkc(g_theme.dim)
+#define C_HEAD nkc(g_theme.accent)
 
 #include "pad.h"
 
@@ -97,13 +110,26 @@ static bool have_update(void)
     return s.installed[0] && s.available[0] && strcmp(s.available, "bundled") && strcmp(s.installed, s.available);
 }
 
+/* The panels behind the list and the log are drawn over the window's own background */
+static bool panel_begin(struct nk_context *ctx, const char *name)
+{
+    nk_style_push_style_item(ctx, &ctx->style.window.fixed_background, nk_style_item_color(nkc(g_theme.panel)));
+    return nk_group_begin(ctx, name, NK_WINDOW_BORDER);
+}
+static void panel_end(struct nk_context *ctx, bool open)
+{
+    if (open) nk_group_end(ctx);
+    nk_style_pop_style_item(ctx);
+}
+
 /* GE-Proton: latest, then the newest releases, then a button for older ones */
 static void proton_list(struct nk_context *ctx, float h)
 {
     nk_layout_row_dynamic(ctx, s_row, 1);
     nk_label_colored(ctx, "GE-Proton version", NK_TEXT_LEFT, C_HEAD);
-    nk_layout_row_dynamic(ctx, h - s_row - 6, 1);
-    if (!nk_group_begin(ctx, "proton", NK_WINDOW_BORDER)) return;
+    nk_layout_row_dynamic(ctx, h - s_row - 22, 1);
+    bool open = panel_begin(ctx, "proton");
+    if (!open) { panel_end(ctx, false); return; }
     char t[200];
     bool busy = job_busy() && job_current() != JOB_REFRESH && job_current() != JOB_MORE;
     nk_layout_row_dynamic(ctx, s_row, 1);
@@ -128,18 +154,11 @@ static void proton_list(struct nk_context *ctx, float h)
         }
     }
     scroll_region_mark(ctx);
-    nk_group_end(ctx);
+    panel_end(ctx, true);
 }
 
-static void tab_play(struct nk_context *ctx, float h)
+static void tab_play(struct nk_context *ctx)
 {
-    nk_layout_row_template_begin(ctx, h);
-    nk_layout_row_template_push_static(ctx, 370);
-    nk_layout_row_template_push_dynamic(ctx);
-    nk_layout_row_template_end(ctx);
-    if (nk_group_begin(ctx, "left", NK_WINDOW_NO_SCROLLBAR)) { proton_list(ctx, h - 30); nk_group_end(ctx); }
-    if (!nk_group_begin(ctx, "right", 0)) return;
-
     char t[300];
     bool busy = job_busy();
     bool looking = job_current() == JOB_REFRESH;
@@ -167,27 +186,22 @@ static void tab_play(struct nk_context *ctx, float h)
     if (s.installed[0]) {
         snprintf(t, sizeof t, have_update() ? "Update to %s" : "Reinstall", s.available);
         if (button(ctx, t, !busy && s.available[0])) job_start(JOB_INSTALL);
-        if (nk_button_label(ctx, "Open assets folder")) open_folder(assets_dir());
     }
     if (busy && !looking && !job_game_running()) { if (nk_button_label(ctx, "Cancel")) job_cancel(); }
     else if (button(ctx, "Check again", !busy)) job_start(JOB_REFRESH);
-    if (s.installed[0]) {
-        nk_layout_row_dynamic(ctx, s_row * 2.2f, 1);
-        nk_label_colored_wrap(ctx, "Your own copy of the game goes in the assets folder. The game itself says so if it can't find one.", C_DIM);
-    }
     if (s.offline) {
         nk_layout_row_dynamic(ctx, s_row, 1);
         nk_label_colored(ctx, "GitHub could not be reached: showing what is known from before.", NK_TEXT_LEFT, C_BAD);
     }
-    nk_group_end(ctx);
 }
 
 static void tab_log(struct nk_context *ctx, float h)
 {
-    nk_layout_row_dynamic(ctx, h - 10, 1);
+    nk_layout_row_dynamic(ctx, h - 16, 1);
     const char **lines;
     int n = log_lock(&lines), rh = (int)s_row - 10;
     struct nk_list_view v;
+    nk_style_push_style_item(ctx, &ctx->style.window.fixed_background, nk_style_item_color(nkc(g_theme.panel)));
     if (nk_list_view_begin(ctx, &v, "log", NK_WINDOW_BORDER, rh, n)) {
         nk_layout_row_dynamic(ctx, (float)rh, 1);
         for (int i = v.begin; i < v.end && i < n; i++) {
@@ -196,6 +210,7 @@ static void tab_log(struct nk_context *ctx, float h)
         }
         nk_list_view_end(&v);
     }
+    nk_style_pop_style_item(ctx);
     log_unlock();
     static unsigned seen;
     if (log_serial() != seen) {                  /* new output: follow it */
@@ -221,6 +236,7 @@ static void load_font(struct nk_context *ctx, float size)
     struct nk_font_atlas *atlas;
     nk_sdl_font_stash_begin(&atlas);
     struct nk_font *font = NULL;
+    if (g_theme.font[0]) font = nk_font_atlas_add_from_file(atlas, g_theme.font, size, NULL);
     for (int i = 0; fonts[i] && !font; i++)
         if (is_file(fonts[i])) font = nk_font_atlas_add_from_file(atlas, fonts[i], size, NULL);
     if (!font) font = nk_font_atlas_add_default(atlas, size, NULL);
@@ -229,45 +245,117 @@ static void load_font(struct nk_context *ctx, float size)
     s_row = size + 14;
 }
 
-static void style(struct nk_context *ctx)
+static void style(struct nk_context *ctx, bool image)
 {
-    struct nk_color t[NK_COLOR_COUNT];
-    t[NK_COLOR_TEXT] = nk_rgba(225, 225, 230, 255);
-    t[NK_COLOR_WINDOW] = nk_rgba(28, 28, 34, 255);
-    t[NK_COLOR_HEADER] = nk_rgba(40, 40, 48, 255);
-    t[NK_COLOR_BORDER] = nk_rgba(60, 60, 70, 255);
-    t[NK_COLOR_BUTTON] = nk_rgba(52, 52, 62, 255);
-    t[NK_COLOR_BUTTON_HOVER] = nk_rgba(70, 70, 84, 255);
-    t[NK_COLOR_BUTTON_ACTIVE] = nk_rgba(240, 175, 30, 255);
-    t[NK_COLOR_TOGGLE] = nk_rgba(60, 60, 72, 255);
-    t[NK_COLOR_TOGGLE_HOVER] = nk_rgba(80, 80, 94, 255);
-    t[NK_COLOR_TOGGLE_CURSOR] = nk_rgba(240, 175, 30, 255);
-    t[NK_COLOR_SELECT] = nk_rgba(44, 44, 54, 255);
-    t[NK_COLOR_SELECT_ACTIVE] = nk_rgba(200, 140, 20, 255);
-    t[NK_COLOR_SLIDER] = nk_rgba(44, 44, 54, 255);
-    t[NK_COLOR_SLIDER_CURSOR] = nk_rgba(240, 175, 30, 255);
-    t[NK_COLOR_SLIDER_CURSOR_HOVER] = nk_rgba(250, 190, 50, 255);
-    t[NK_COLOR_SLIDER_CURSOR_ACTIVE] = nk_rgba(255, 205, 60, 255);
-    t[NK_COLOR_PROPERTY] = nk_rgba(44, 44, 54, 255);
-    t[NK_COLOR_EDIT] = nk_rgba(20, 20, 26, 255);
-    t[NK_COLOR_EDIT_CURSOR] = nk_rgba(230, 230, 230, 255);
-    t[NK_COLOR_COMBO] = nk_rgba(44, 44, 54, 255);
-    t[NK_COLOR_CHART] = nk_rgba(44, 44, 54, 255);
-    t[NK_COLOR_CHART_COLOR] = nk_rgba(240, 175, 30, 255);
-    t[NK_COLOR_CHART_COLOR_HIGHLIGHT] = nk_rgba(255, 0, 0, 255);
-    t[NK_COLOR_SCROLLBAR] = nk_rgba(36, 36, 44, 255);
-    t[NK_COLOR_SCROLLBAR_CURSOR] = nk_rgba(80, 80, 94, 255);
-    t[NK_COLOR_SCROLLBAR_CURSOR_HOVER] = nk_rgba(100, 100, 116, 255);
-    t[NK_COLOR_SCROLLBAR_CURSOR_ACTIVE] = nk_rgba(120, 120, 136, 255);
-    t[NK_COLOR_TAB_HEADER] = nk_rgba(40, 40, 48, 255);
-    t[NK_COLOR_KNOB] = t[NK_COLOR_SLIDER];
-    t[NK_COLOR_KNOB_CURSOR] = t[NK_COLOR_SLIDER_CURSOR];
-    t[NK_COLOR_KNOB_CURSOR_HOVER] = t[NK_COLOR_SLIDER_CURSOR_HOVER];
-    t[NK_COLOR_KNOB_CURSOR_ACTIVE] = t[NK_COLOR_SLIDER_CURSOR_ACTIVE];
+    const Theme *k = &g_theme;
+    struct nk_color t[NK_COLOR_COUNT], none = nk_rgba(0, 0, 0, 0);
+    for (int i = 0; i < NK_COLOR_COUNT; i++) t[i] = nkc(k->button);
+    t[NK_COLOR_TEXT] = nkc(k->text);
+    t[NK_COLOR_WINDOW] = image ? none : nkc(k->background);
+    t[NK_COLOR_BORDER] = t[NK_COLOR_TOGGLE] = nkc(k->border);
+    t[NK_COLOR_BUTTON_HOVER] = t[NK_COLOR_TOGGLE_HOVER] = nkc(k->button_hover);
+    t[NK_COLOR_BUTTON_ACTIVE] = t[NK_COLOR_SELECT_ACTIVE] = nkc(k->button_active);
+    t[NK_COLOR_TOGGLE_CURSOR] = t[NK_COLOR_SLIDER_CURSOR] = t[NK_COLOR_SLIDER_CURSOR_HOVER] =
+        t[NK_COLOR_SLIDER_CURSOR_ACTIVE] = nkc(k->accent);
+    t[NK_COLOR_SLIDER] = t[NK_COLOR_SCROLLBAR] = nkc(k->panel);
+    t[NK_COLOR_SCROLLBAR_CURSOR] = nkc(k->border);
+    t[NK_COLOR_SCROLLBAR_CURSOR_HOVER] = t[NK_COLOR_SCROLLBAR_CURSOR_ACTIVE] = nkc(k->button_hover);
     nk_style_from_table(ctx, t);
-    ctx->style.window.padding = nk_vec2(16, 12);
+    ctx->style.window.padding = nk_vec2(0, 0);
+    ctx->style.window.group_padding = nk_vec2(8, 6);
     ctx->style.window.spacing = nk_vec2(8, 6);
-    ctx->style.button.rounding = 6;
+    ctx->style.button.rounding = k->rounding;
+    ctx->style.button.border_color = nkc(k->border);
+    ctx->style.button.text_normal = ctx->style.button.text_hover = nkc(k->button_text);
+    ctx->style.button.text_active = nkc(k->button_text_active);
+    ctx->style.selectable.rounding = k->rounding;
+    ctx->style.selectable.text_normal = ctx->style.selectable.text_hover = ctx->style.selectable.text_pressed = nkc(k->button_text);
+    ctx->style.selectable.text_normal_active = ctx->style.selectable.text_hover_active =
+        ctx->style.selectable.text_pressed_active = nkc(k->button_text_active);
+}
+
+/* The artwork, and the size it was made at */
+static SDL_Texture *s_image;
+static int s_iw, s_ih;
+static void load_image(SDL_Renderer *ren)
+{
+    int n;
+    if (!g_theme.image[0]) return;
+    unsigned char *d = stbi_load(g_theme.image, &s_iw, &s_ih, &n, 4);
+    if (!d) { logf_("theme.ini: %s could not be read: %s", g_theme.image, stbi_failure_reason()); return; }
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    SDL_Surface *f = SDL_CreateRGBSurfaceWithFormatFrom(d, s_iw, s_ih, 32, s_iw * 4, SDL_PIXELFORMAT_RGBA32);
+    s_image = f ? SDL_CreateTextureFromSurface(ren, f) : NULL;
+    if (!s_image) logf_("theme.ini: the image could not be shown: %s", SDL_GetError());
+    SDL_FreeSurface(f);
+    stbi_image_free(d);
+}
+
+/* Where things go: over the artwork as theme.ini says, whatever size the window is; else to the window's edges */
+typedef struct { struct nk_rect image, title, tabs, list, main, status; } Places;
+static struct nk_rect on_image(const Places *p, Box b, struct nk_rect plain)
+{
+    float k = p->image.w / (float)s_iw;
+    if (!s_image || b.w <= 0) return plain;
+    return nk_rect(p->image.x + b.x * k, p->image.y + b.y * k, b.w * k, b.h * k);
+}
+static Places places(float w, float h)
+{
+    Places p;
+    float top = s_row * 1.3f + 16, foot = s_row + 12, left = 0.29f * w < 370 ? 0.29f * w : 370;
+    p.image = nk_rect(0, 0, w, h);
+    if (s_image) {
+        float k = w / (float)s_iw < h / (float)s_ih ? w / (float)s_iw : h / (float)s_ih;
+        p.image = nk_rect((w - (float)s_iw * k) / 2, (h - (float)s_ih * k) / 2, (float)s_iw * k, (float)s_ih * k);
+    }
+    p.title  = on_image(&p, g_theme.title,  nk_rect(16, 8, w * 0.65f, s_row * 1.3f));
+    p.tabs   = on_image(&p, g_theme.tabs,   nk_rect(w * 0.7f, 8, w * 0.3f - 16, s_row * 1.3f));
+    p.list   = on_image(&p, g_theme.list,   nk_rect(8, top, left, h - top - foot));
+    p.main   = on_image(&p, g_theme.main,   nk_rect(left + 16, top, w - left - 24, h - top - foot));
+    p.status = on_image(&p, g_theme.status, nk_rect(16, h - foot, w - 32, s_row));
+    return p;
+}
+static void place(struct nk_context *ctx, struct nk_rect r) { nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, r)); }
+
+static void draw_status(struct nk_context *ctx, float h)
+{
+    char t[600];
+    float pr = job_progress();
+    job_status(t, sizeof t);
+    if (pr >= 0) {
+        nk_layout_row_dynamic(ctx, h, 2);
+        nk_size cur = (nk_size)(pr * 1000);
+        nk_progress(ctx, &cur, 1000, nk_false);
+        size_t n = strlen(t);
+        snprintf(t + n, sizeof t - n, "  %d%%", (int)(pr * 100));
+    } else nk_layout_row_dynamic(ctx, h, 1);
+    nk_label_colored(ctx, t, NK_TEXT_LEFT, job_busy() ? C_HEAD : job_result() == 0 ? C_BAD : C_DIM);
+}
+
+static void draw(struct nk_context *ctx, const Places *p)
+{
+    const nk_flags bare = NK_WINDOW_NO_SCROLLBAR;
+    nk_layout_space_begin(ctx, NK_STATIC, 1, 6);
+    place(ctx, p->title);
+    nk_label_colored(ctx, g_game.name, NK_TEXT_LEFT, C_HEAD);
+    for (int i = 0; i < TAB_COUNT; i++) {
+        float w = p->tabs.w / TAB_COUNT;
+        nk_bool sel = s_tab == i;
+        place(ctx, nk_rect(p->tabs.x + w * (float)i, p->tabs.y, w - 4, p->tabs.h));
+        if (nk_selectable_label(ctx, TAB_NAMES[i], NK_TEXT_CENTERED, &sel)) s_tab = i;
+    }
+    place(ctx, p->list);
+    if (nk_group_begin(ctx, "left", bare)) { proton_list(ctx, p->list.h); nk_group_end(ctx); }
+    place(ctx, p->main);
+    if (nk_group_begin(ctx, "main", s_tab == TAB_LOG ? bare : 0)) {
+        if (s_tab == TAB_PLAY) tab_play(ctx); else tab_log(ctx, p->main.h);
+        nk_group_end(ctx);
+    }
+    place(ctx, p->status);
+    ctx->style.window.group_padding.y = 0;
+    if (nk_group_begin(ctx, "status", bare)) { draw_status(ctx, p->status.h); nk_group_end(ctx); }
+    ctx->style.window.group_padding.y = 6;
+    nk_layout_space_end(ctx);
 }
 
 /* launcher --refresh | --install | --play: without the window, the log printed. For scripts and tests. */
@@ -324,6 +412,7 @@ int main(int argc, char **argv)
         return r;
     }
 
+    theme_load(config_dir());
     char title[200];
     snprintf(title, sizeof title, "%s - Launcher", g_game.name);
     SDL_Window *win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -335,8 +424,9 @@ int main(int argc, char **argv)
     if (!ren) { fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError()); return 1; }
     struct nk_context *ctx = nk_sdl_init(win, ren);
     s_fctx = ctx;
-    load_font(ctx, 20);
-    style(ctx);
+    load_font(ctx, g_theme.font_size);
+    load_image(ren);
+    style(ctx, s_image != NULL);
 
     unsigned serial = 0;
     bool running = true, hidden = false, first = true, play_next = false;
@@ -460,41 +550,20 @@ int main(int argc, char **argv)
 
         int w, h;
         SDL_GetWindowSize(win, &w, &h);
-        if (nk_begin(ctx, "main", nk_rect(0, 0, (float)w, (float)h), NK_WINDOW_NO_SCROLLBAR)) {
-            nk_layout_row_begin(ctx, NK_DYNAMIC, s_row * 1.3f, TAB_COUNT + 1);
-            nk_layout_row_push(ctx, 0.7f);
-            nk_label_colored(ctx, g_game.name, NK_TEXT_LEFT, C_HEAD);
-            for (int i = 0; i < TAB_COUNT; i++) {
-                nk_layout_row_push(ctx, 0.3f / TAB_COUNT);
-                nk_bool sel = s_tab == i;
-                if (nk_selectable_label(ctx, TAB_NAMES[i], NK_TEXT_CENTERED, &sel)) s_tab = i;
-            }
-            nk_layout_row_end(ctx);
-            float body = (float)h - s_row * 1.3f - s_row - 60;
-            nk_layout_row_dynamic(ctx, body, 1);
-            if (nk_group_begin(ctx, "body", NK_WINDOW_NO_SCROLLBAR)) {
-                if (s_tab == TAB_PLAY) tab_play(ctx, body - 20); else tab_log(ctx, body - 20);
-                nk_group_end(ctx);
-            }
-            char t[600];
-            job_status(t, sizeof t);
-            float pr = job_progress();
-            if (pr >= 0) {
-                nk_layout_row_dynamic(ctx, s_row, 2);
-                nk_size cur = (nk_size)(pr * 1000);
-                nk_progress(ctx, &cur, 1000, nk_false);
-                snprintf(t + strlen(t), sizeof t - strlen(t), "  %d%%", (int)(pr * 100));
-            } else nk_layout_row_dynamic(ctx, s_row, 1);
-            nk_label_colored(ctx, t, NK_TEXT_LEFT, job_busy() ? C_HEAD : job_result() == 0 ? C_BAD : C_DIM);
-        }
+        Places at = places((float)w, (float)h);
+        if (nk_begin(ctx, "window", nk_rect(0, 0, (float)w, (float)h), NK_WINDOW_NO_SCROLLBAR)) draw(ctx, &at);
         nk_end(ctx);
 
-        SDL_SetRenderDrawColor(ren, 28, 28, 34, 255);
+        SDL_SetRenderDrawColor(ren, g_theme.background.r, g_theme.background.g, g_theme.background.b, 255);
         SDL_RenderClear(ren);
+        if (s_image) {
+            SDL_FRect r = { at.image.x, at.image.y, at.image.w, at.image.h };
+            SDL_RenderCopyF(ren, s_image, NULL, &r);
+        }
         nk_sdl_render(NK_ANTI_ALIASING_ON);
         if (s_pad_mode && s_have_focus) {
             SDL_Rect r = { (int)s_focus.x - 3, (int)s_focus.y - 3, (int)s_focus.w + 6, (int)s_focus.h + 6 };
-            SDL_SetRenderDrawColor(ren, 245, 200, 40, 255);
+            SDL_SetRenderDrawColor(ren, g_theme.accent.r, g_theme.accent.g, g_theme.accent.b, 255);
             for (int k = 0; k < 3; k++) {
                 SDL_RenderDrawRect(ren, &r);
                 r.x++; r.y++; r.w -= 2; r.h -= 2;
@@ -518,6 +587,7 @@ int main(int argc, char **argv)
         job_cancel();
         while (job_busy()) SDL_Delay(20);
     }
+    if (s_image) SDL_DestroyTexture(s_image);
     nk_sdl_shutdown();
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);

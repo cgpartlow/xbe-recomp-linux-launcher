@@ -1,0 +1,25 @@
+# Makes a port's Linux download, for the port's own repository to call (see README.md). When a release starts it, the
+# download is attached to that release.
+name: package
+on:
+  workflow_call:
+    inputs:
+      folder:   { type: string, default: linux, description: "Folder with game.ini and theme.ini" }
+      launcher: { type: string, default: main, description: "Tag, branch or commit of the launcher" }
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: port }
+      - uses: actions/checkout@v4
+        with: { repository: cgpartlow/xbe-recomp-linux-launcher, ref: "${{ inputs.launcher }}", path: launcher }
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libsdl2-dev
+      - run: make -C launcher
+      - run: launcher/package.sh "port/$FOLDER"
+        env: { FOLDER: "${{ inputs.folder }}" }
+      - uses: actions/upload-artifact@v4
+        with: { name: linux-download, path: "*-Linux.tar.gz" }
+      - if: github.event_name == 'release'
+        run: gh release upload "$TAG" ./*-Linux.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.event.release.tag_name }}" }

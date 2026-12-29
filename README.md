@@ -2,12 +2,12 @@
 
 A native Linux launcher for [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) ports, which are Windows programs. It installs a port, gets the GE-Proton the player wants, and starts the game with it. Steam is not needed.
 
-It holds nothing about any one game. Each port brings it in with a small `game.ini` and ships its own Linux download.
+It holds nothing about any one game. Each port brings it in with a small `game.ini`, gives it its own look with a `theme.ini`, and ships its own Linux download. The code is the same for all of them.
 
 ## What the player sees
 
 - **GE-Proton version**: *Latest* (the default, which follows new releases), the last 10 releases, and **Show older versions** for the rest. Versions already in Steam's `compatibilitytools.d` are used from there.
-- **Install**, **Play**, **Update**, **Open assets folder**, and a **Log** page. A controller works all of it.
+- **Install**, **Play**, **Update**, and a **Log** page. A controller works all of it.
 
 The window steps aside while the game runs, and comes back with the log if the game fails.
 
@@ -15,18 +15,49 @@ The launcher needs SDL2, curl, tar and Python 3, and `bsdtar` or `unzip` if ther
 
 ## Adding it to a port
 
-1. Copy a file from [`examples`](examples) and fill it in:
+The port's repository gets a folder, `linux`, with two files. None of the launcher's code is copied, so a fix here reaches every port. [`examples`](examples) has both files for Gunvalkyrie and Links 2004.
 
-   | Key | |
-   |---|---|
-   | `name`, `id` | The game's name, and a short name for its folder |
-   | `exe` | The port's executable in its zip |
-   | `repo`, `asset` | The GitHub repository and the name of the Windows zip in its releases, with `*` for a version in it: `Game-XBERecomp*.zip` |
-   | `prerelease` | `1`: pre-releases count as releases |
-   | `keep` | Files in the zip that an update leaves alone once they exist |
-   | `env` | `KEY=VALUE` for the game; can be repeated. Steam's launch options win over it |
+**1. `linux/game.ini`**: what the port is.
 
-2. Run `./package.sh game.ini`. It makes `<Game>-XBERecomp-Linux.tar.gz`, to attach to the port's release beside the Windows zip.
+| Key | |
+|---|---|
+| `name`, `id` | The game's name, and a short name for its folder |
+| `exe` | The port's executable in its zip |
+| `repo`, `asset` | The GitHub repository and the name of the Windows zip in its releases, with `*` for a version in it: `Game-XBERecomp*.zip` |
+| `prerelease` | `1`: pre-releases count as releases |
+| `keep` | Files in the zip that an update leaves alone once they exist |
+| `env` | `KEY=VALUE` for the game; can be repeated. Steam's launch options win over it |
+
+**2. `linux/theme.ini`**: how it looks. Every line is optional.
+
+| Key | |
+|---|---|
+| `text`, `dim`, `accent`, `good`, `bad` | Colours of the words, as `#rrggbb` or `#rrggbbaa`. `accent` is for headings and what is picked |
+| `background`, `panel`, `border` | The window, the list and log, and the lines around things |
+| `button`, `button_hover`, `button_active`, `button_text`, `button_text_active` | The buttons and tabs |
+| `rounding` | How round the buttons' corners are, in pixels |
+| `font`, `font_size` | A `.ttf` or `.otf`, and its size in pixels (20) |
+| `image` | A PNG or JPEG that the window is drawn over. It is fitted to the window |
+| `title`, `tabs`, `list`, `main`, `status` | With an image, where each part goes on it: `left top width height`, in the image's pixels |
+
+`font` and `image` can point elsewhere in the port's repository, such as `../fonts/Eden Mills Bd.otf`: packing copies them.
+
+**3. The download.** This workflow in the port's repository, `.github/workflows/linux.yml`, makes `<Game>-XBERecomp-Linux.tar.gz` and attaches it to each release as it is published:
+
+```yaml
+name: linux
+on:
+  release: { types: [published] }
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  package:
+    uses: cgpartlow/xbe-recomp-linux-launcher/.github/workflows/package.yml@main
+```
+
+A public repository can only call it once this one is public too. To make the download by hand on Linux, build the launcher and run `./package.sh path/to/linux`.
+
+**Trying a look** without packing: `XBE_LAUNCHER_GAME=path/to/linux/game.ini build/launcher`.
 
 Keep the Linux download a `.tar.gz`: a port's own updater may take any `.zip` in the release for the Windows one.
 
@@ -45,6 +76,16 @@ In `~/.local/share/xbe-recomp` (or under `$XDG_DATA_HOME`):
 
 The launcher has nothing to do with the player's game files: the port finds and checks them itself, in its `assets` folder or wherever it lets the player choose. Downloads are checked against the checksums their releases publish before they are installed.
 
+## The code
+
+| | |
+|---|---|
+| `src/jobs.c` | What it does: releases, installing, updating, starting the game. Nothing about the look |
+| `src/main.c` | The window |
+| `src/theme.c` | Reads `theme.ini` |
+| `src/pad.h` | Moving around the window with a controller |
+| `src/json.c`, `src/util.c` | GitHub's answers; files, the log, running programs |
+
 ## Building
 
 `make` (needs a C compiler and SDL2's headers), then `make test`. The tests need Python 3 and use a stand-in for GitHub and Proton.
@@ -53,4 +94,4 @@ Without the window: `launcher [--proton latest|GE-ProtonX-Y] --refresh | --insta
 
 ## Credits
 
-The window and controller code come from [Miggas's JSRF launcher](https://github.com/Miggas/JSRF-Recomp) (MIT). The window is drawn with [Nuklear](https://github.com/Immediate-Mode-UI/Nuklear).
+The window and controller code come from [Miggas's JSRF launcher](https://github.com/Miggas/JSRF-Recomp) (MIT). The window is drawn with [Nuklear](https://github.com/Immediate-Mode-UI/Nuklear), and reads images with [stb_image](https://github.com/nothings/stb).

@@ -1,6 +1,7 @@
 /* Files, the log, running programs. From the JSRF launcher (Miggas, MIT), Linux only here. */
 #include "util.h"
 
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -382,13 +383,6 @@ int run(const char *const *argv, const char *cwd, volatile int *cancel)
     return 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
 }
 
-void open_folder(const char *p)
-{
-    char url[LPATH + 8];
-    snprintf(url, sizeof url, "file://%s", p);
-    SDL_OpenURL(url);
-}
-
 int run_capture(const char *const *argv, const char *cwd, char *out, size_t cap)
 {
     out[0] = 0;
@@ -401,4 +395,22 @@ int run_capture(const char *const *argv, const char *cwd, char *out, size_t cap)
     while (s_cap_len && (out[s_cap_len - 1] == '\n' || out[s_cap_len - 1] == '\r' || out[s_cap_len - 1] == ' '))
         out[--s_cap_len] = 0;
     return r;
+}
+
+void read_ini(const char *path, void (*cb)(const char *k, const char *v))
+{
+    char *d = read_file(path, NULL), *save = NULL;
+    if (!d) return;
+    for (char *l = strtok_r(d, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save)) {
+        while (isspace((unsigned char)*l)) l++;
+        char *e = strchr(l, '=');
+        if (*l == '#' || *l == ';' || !e) continue;
+        char *k = e, *v = e + 1, *z = v + strlen(v);
+        while (k > l && isspace((unsigned char)k[-1])) k--;
+        *k = 0;
+        while (isspace((unsigned char)*v)) v++;
+        while (z > v && isspace((unsigned char)z[-1])) *--z = 0;
+        cb(l, v);
+    }
+    free(d);
 }

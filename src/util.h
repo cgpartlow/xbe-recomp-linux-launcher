@@ -46,6 +46,7 @@ int   run(const char *const *argv, const char *cwd, volatile int *cancel);
 int   run_capture(const char *const *argv, const char *cwd, char *out, size_t cap);
 /* run leaves Steam's overlay and library path in place (for the game, not for tools) */
 extern bool run_keep_overlay;
-/* Opens a folder in the file manager. */
-void  open_folder(const char *p);
 int   cpu_count(void);
+
+/* "key = value" lines; # and ; start a comment */
+void  read_ini(const char *path, void (*cb)(const char *k, const char *v));

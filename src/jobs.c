@@ -22,7 +22,8 @@ Game g_game;
 static State s;
 static SDL_mutex *s_mx;
 static SDL_atomic_t s_serial;
-static char s_base[LPATH];                    /* where the launcher and game.ini are */
+static char s_base[LPATH];                    /* where the launcher is */
+static char s_config[LPATH];                  /* where game.ini and theme.ini are */
 static char s_data[LPATH];                    /* shared between games: proton, umu, cache */
 static char s_dir[LPATH], s_install[LPATH], s_prefix[LPATH], s_log[LPATH], s_settings[LPATH];
 static int s_pages = 1;
@@ -31,13 +32,7 @@ static void lock(void)   { SDL_LockMutex(s_mx); }
 static void unlock(void) { SDL_AtomicAdd(&s_serial, 1); SDL_UnlockMutex(s_mx); }
 void state_get(State *o) { SDL_LockMutex(s_mx); *o = s; SDL_UnlockMutex(s_mx); }
 unsigned state_serial(void) { return (unsigned)SDL_AtomicGet(&s_serial); }
-const char *assets_dir(void)
-{
-    static char p[LPATH];
-    pjoin(p, s_install, "assets");
-    make_dirs(p);
-    return p;
-}
+const char *config_dir(void) { return s_config; }
 const char *log_path(void) { return s_log; }
 
 /* ---- job state ---- */
@@ -82,24 +77,6 @@ float job_progress(void)
 }
 
 /* ---- game.ini and the player's settings ---- */
-static void read_ini(const char *path, void (*cb)(const char *k, const char *v))
-{
-    char *d = read_file(path, NULL), *save = NULL;
-    if (!d) return;
-    for (char *l = strtok_r(d, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save)) {
-        while (isspace((unsigned char)*l)) l++;
-        char *e = strchr(l, '=');
-        if (*l == '#' || *l == ';' || !e) continue;
-        char *k = e, *v = e + 1, *z = v + strlen(v);
-        while (k > l && isspace((unsigned char)k[-1])) k--;
-        *k = 0;
-        while (isspace((unsigned char)*v)) v++;
-        while (z > v && isspace((unsigned char)z[-1])) *--z = 0;
-        cb(l, v);
-    }
-    free(d);
-}
-
 static void game_key(const char *k, const char *v)
 {
 #define KEY(f) if (!strcmp(k, #f)) { snprintf(g_game.f, sizeof g_game.f, "%s", v); return; }
@@ -684,6 +661,9 @@ bool launcher_init(char *err, size_t cap)
     SDL_AtomicSet(&s_result, -1);
     exe_dir(s_base);
     if (e && *e) snprintf(p, sizeof p, "%s", e); else pjoin(p, s_base, "game.ini");
+    snprintf(s_config, sizeof s_config, "%s", p);
+    char *slash = strrchr(s_config, '/');
+    if (slash) *slash = 0; else strcpy(s_config, ".");
     if (!is_file(p)) { snprintf(err, cap, "%s was not found. Unpack the whole download, not just the launcher.", p); return false; }
     read_ini(p, game_key);
     if (!g_game.name[0] || !plain_name(g_game.id) || !g_game.exe[0] || strchr(g_game.exe, '/') || !g_game.asset[0]) {

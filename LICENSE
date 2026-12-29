@@ -22,3 +22,4 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 third_party/nuklear is Nuklear, under its own terms (public domain or MIT).
+third_party/stb is stb_image, likewise.

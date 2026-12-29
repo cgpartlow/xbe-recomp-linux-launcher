@@ -33,7 +33,7 @@ bool launcher_init(char *err, size_t cap);        /* reads game.ini, makes the f
 void state_get(State *out);
 unsigned state_serial(void);
 void set_selected(const char *tag);
-const char *assets_dir(void);       /* where the port looks for the game files; made if it is not there */
+const char *config_dir(void);       /* the folder game.ini is in */
 const char *log_path(void);
 
 enum { JOB_NONE, JOB_REFRESH, JOB_MORE, JOB_INSTALL, JOB_PLAY };

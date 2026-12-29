@@ -18,10 +18,15 @@ jobs:
       - run: make
       - run: make test
       - run: |
-          for ini in examples/*.ini; do ./package.sh "$ini"; done
+          for port in examples/*/; do ./package.sh "$port"; done
           tar -czf launcher-linux-x86_64.tar.gz -C build launcher
       - uses: actions/upload-artifact@v4
         with: { name: linux, path: "*.tar.gz" }
       - if: startsWith(github.ref, 'refs/tags/v')
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release create "$GITHUB_REF_NAME" launcher-linux-x86_64.tar.gz --title "$GITHUB_REF_NAME" --generate-notes
+  # the workflow the ports call, on an example
+  package:
+    needs: linux
+    uses: ./.github/workflows/package.yml
+    with: { folder: examples/links2004, launcher: "${{ github.sha }}" }

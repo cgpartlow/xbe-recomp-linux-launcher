@@ -183,6 +183,22 @@ class Launcher(unittest.TestCase):
         self.run_it("--install")
         self.assertIn("error (3)", self.run_it("--play", code=1, GAME_EXIT="3"))
 
+    def test_package(self):
+        port = self.home / "port"
+        (port / "linux").mkdir(parents=True)
+        (port / "fonts").mkdir()
+        (port / "fonts/A Font.otf").write_bytes(b"font")
+        (port / "linux/game.ini").write_text(self.ini.read_text())
+        (port / "linux/theme.ini").write_text("text = #ffffff\r\nfont = ../fonts/A Font.otf\r\n")
+        out = self.home / "out.tar.gz"
+        subprocess.run([Path(__file__).parent.parent / "package.sh", port / "linux", out, LAUNCHER], check=True, capture_output=True)
+        with tarfile.open(out) as t:
+            self.assertEqual(sorted(t.getnames()), ["Test"] + [f"Test/{n}" for n in ("A Font.otf", "LICENSE", "Test", "game.ini", "theme.ini")])
+            self.assertEqual(t.getmember("Test/Test").mode, 0o755)
+            self.assertIn(b"font = A Font.otf\n", t.extractfile("Test/theme.ini").read())
+        (port / "fonts/A Font.otf").unlink()
+        self.assertNotEqual(subprocess.run([Path(__file__).parent.parent / "package.sh", port / "linux", out, LAUNCHER], capture_output=True).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
