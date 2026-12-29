@@ -9,6 +9,7 @@ typedef struct {
     char exe[128];                 /* the port's Windows executable, in its zip */
     char repo[128], asset[128];    /* GitHub owner/name, and the zip in its releases (* for its version) */
     bool prerelease;               /* releases marked as pre-releases count too */
+    char steamgriddb[16];          /* its number on SteamGridDB; empty: looked up by name */
     char keep[512];                /* files in the zip that an update leaves alone once they exist */
     char env[32][256];             /* KEY=VALUE for the game */
     int  nenv;
@@ -26,6 +27,8 @@ typedef struct {
     bool offline;                  /* the last look at GitHub failed */
     char selected[64];             /* "latest" or a tag */
     char latest[64];               /* what latest means now */
+    char install[LPATH];           /* the folder the port is or will be in */
+    bool has_key;                  /* the player gave a SteamGridDB key */
     char installed[64], available[64];   /* the port's versions, "" if none */
 } State;
 
@@ -33,10 +36,13 @@ bool launcher_init(char *err, size_t cap);        /* reads game.ini, makes the f
 void state_get(State *out);
 unsigned state_serial(void);
 void set_selected(const char *tag);
+bool set_key(const char *key);      /* SteamGridDB's, kept for every port; "" forgets it. False if it can't be one */
+/* Where the port is to be. A folder with other things in it gets one of its own inside. An installed port moves there. */
+bool set_install(const char *path);
 const char *config_dir(void);       /* the folder game.ini is in */
 const char *log_path(void);
 
-enum { JOB_NONE, JOB_REFRESH, JOB_MORE, JOB_INSTALL, JOB_PLAY };
+enum { JOB_NONE, JOB_REFRESH, JOB_MORE, JOB_INSTALL, JOB_PLAY, JOB_MOVE, JOB_STEAM };
 bool job_start(int job);
 bool job_busy(void);
 int  job_current(void);

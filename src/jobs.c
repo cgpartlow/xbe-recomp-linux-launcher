@@ -1,5 +1,6 @@
 #include "jobs.h"
 #include "json.h"
+#include "steam.h"
 
 #include <SDL.h>
 #include <ctype.h>
@@ -80,7 +81,7 @@ float job_progress(void)
 static void game_key(const char *k, const char *v)
 {
 #define KEY(f) if (!strcmp(k, #f)) { snprintf(g_game.f, sizeof g_game.f, "%s", v); return; }
-    KEY(name) KEY(id) KEY(exe) KEY(repo) KEY(asset) KEY(keep)
+    KEY(name) KEY(id) KEY(exe) KEY(repo) KEY(asset) KEY(keep) KEY(steamgriddb)
 #undef KEY
     if (!strcmp(k, "prerelease")) g_game.prerelease = atoi(v) != 0;
     if (!strcmp(k, "env") && strchr(v, '=') && g_game.nenv < 32)
@@ -90,12 +91,13 @@ static void game_key(const char *k, const char *v)
 static void setting_key(const char *k, const char *v)
 {
     if (!strcmp(k, "proton")) snprintf(s.selected, sizeof s.selected, "%s", v);
+    if (!strcmp(k, "install") && *v == '/') snprintf(s_install, sizeof s_install, "%s", v);
 }
 
 static void save_settings(void)
 {
-    char b[300];
-    int n = snprintf(b, sizeof b, "# %s launcher\nproton = %s\n", g_game.name, s.selected);
+    char b[LPATH + 300];
+    int n = snprintf(b, sizeof b, "# %s launcher\nproton = %s\ninstall = %s\n", g_game.name, s.selected, s_install);
     if (!write_file(s_settings, b, (size_t)n)) logf_("Could not write %s", s_settings);
 }
 
@@ -413,7 +415,7 @@ static void read_installed(void)
     if (is_file(p)) {
         pjoin(p, s_install, "version.txt");
         char *d = read_file(p, NULL);
-        if (!d) { pjoin(p, s_dir, "installed.txt"); d = read_file(p, NULL); }
+        if (!d) { pjoin(p, s_install, "launcher-installed.txt"); d = read_file(p, NULL); }
         if (d) trim_v(d, v, sizeof v);
         if (!v[0]) strcpy(v, "installed");
         free(d);
@@ -540,10 +542,237 @@ static bool install_port(void)
     list_dir(out, merge_cb, &m);
     if (!m.ok) FAIL("Some files of %s could not be replaced. Is it still running?", g_game.name);
     trim_v(p.tag, v, sizeof v);
-    pjoin(f, s_dir, "installed.txt");
+    pjoin(f, s_install, "launcher-installed.txt");
     write_file(f, v, strlen(v));
     remove_tree(work);
     read_installed();
+    return true;
+}
+
+/* ---- where the port is ---- */
+static char s_move[LPATH];                    /* where it is to go */
+static bool s_any;
+static void any_cb(const char *name, bool isdir, void *u) { (void)name; (void)isdir; (void)u; s_any = true; }
+static bool has_port(const char *dir) { char p[LPATH]; pjoin(p, dir, g_game.exe); return is_file(p); }
+
+bool set_install(const char *path)
+{
+    char p[LPATH] = "", own[128];
+    const char *home = getenv("HOME");
+    if (job_busy()) return false;
+    while (isspace((unsigned char)*path)) path++;
+    if (path[0] == '~' && home && (path[1] == '/' || !path[1])) snprintf(p, sizeof p, "%s%s", home, path + 1);
+    else if (*path == '/') snprintf(p, sizeof p, "%s", path);
+    for (size_t n = strlen(p); n > 1 && (p[n - 1] == '/' || isspace((unsigned char)p[n - 1])); ) p[--n] = 0;
+    if (!p[0] || strpbrk(p, "\r\n\"")) { status("The install folder has to be a full path, such as /home/deck/Games."); return false; }
+    s_any = false;
+    list_dir(p, any_cb, NULL);
+    if (strcmp(p, s_install) && s_any && !has_port(p)) {
+        snprintf(own, sizeof own, "%.*s", (int)strcspn(g_game.exe, "."), g_game.exe);
+        pjoin(p, p, own);
+    }
+    if (!strcmp(p, s_install)) return true;
+    size_t n = strlen(s_install);
+    if (has_port(s_install) && !strncmp(p, s_install, n) && p[n] == '/') {
+        status("The install folder can't be inside the one the game is in now.");
+        return false;
+    }
+    snprintf(s_move, sizeof s_move, "%s", p);
+    return job_start(JOB_MOVE);
+}
+
+static bool do_move(void)
+{
+    char old[LPATH], parent[LPATH], test[LPATH];
+    snprintf(old, sizeof old, "%s", s_install);
+    if (has_port(old) && !has_port(s_move)) {
+        s_any = false;
+        list_dir(s_move, any_cb, NULL);
+        if (s_any) FAIL("%s has other files in it.", s_move);
+        snprintf(parent, sizeof parent, "%s", s_move);
+        *strrchr(parent, '/') = 0;
+        if (*parent && !make_dirs(parent)) FAIL("%s could not be made.", parent);
+        rmdir(s_move);
+        status("Moving %s to %s", g_game.name, s_move);
+        if (!move_path(old, s_move)) {           /* another disk: copied, and only then deleted */
+            const char *cp[] = { "cp", "-a", "--", old, s_move, NULL };
+            if (run(cp, NULL, &s_cancel) != 0) {
+                remove_tree(s_move);
+                FAIL("%s could not be moved. Is there room, and may you write there?", g_game.name);
+            }
+            if (!remove_tree(old)) logf_("Some files are left in %s", old);
+        }
+    } else {
+        if (!make_dirs(s_move)) FAIL("%s could not be made.", s_move);
+        pjoin(test, s_move, ".launcher-test");
+        if (!write_file(test, "", 0)) FAIL("%s can't be written to.", s_move);
+        remove_file(test);
+    }
+    lock();
+    snprintf(s_install, sizeof s_install, "%s", s_move);
+    snprintf(s.install, sizeof s.install, "%s", s_install);
+    save_settings();
+    unlock();
+    read_installed();
+    status("The install folder is %s", s_install);
+    return true;
+}
+
+/* ---- Steam ---- */
+static char s_theme_files[2][LPATH];
+static void theme_key(const char *k, const char *v)
+{
+    if (!strcmp(k, "font")) snprintf(s_theme_files[0], LPATH, "%s", v);
+    if (!strcmp(k, "image")) snprintf(s_theme_files[1], LPATH, "%s", v);
+}
+static bool put_copy(const char *src, const char *dir, const char *name)
+{
+    char to[LPATH], part[LPATH + 8];
+    if (!is_file(src)) return true;
+    pjoin(to, dir, name);
+    snprintf(part, sizeof part, "%s.new", to);
+    return copy_file(src, part) && move_path(part, to);
+}
+
+/* Steam starts a copy of the launcher kept beside its data: the download it came in may well be deleted */
+static bool copy_launcher(char *exe, char *dir)
+{
+    char me[LPATH], p[LPATH];
+    ssize_t n = readlink("/proc/self/exe", me, sizeof me - 1);
+    if (n <= 0) return false;
+    me[n] = 0;
+    pjoin(dir, s_dir, "launcher");
+    pjoin(exe, dir, "launcher");
+    if (!strcmp(me, exe)) return true;
+    if (!make_dirs(dir) || !put_copy(me, dir, "launcher")) return false;
+    pjoin(p, s_config, "game.ini");
+    if (!put_copy(p, dir, "game.ini")) return false;
+    pjoin(p, s_config, "theme.ini");
+    s_theme_files[0][0] = s_theme_files[1][0] = 0;
+    read_ini(p, theme_key);
+    if (!put_copy(p, dir, "theme.ini")) return false;
+    for (int i = 0; i < 2; i++) {
+        const char *f = s_theme_files[i];
+        if (!*f || strchr(f, '/')) continue;     /* packed ones are beside theme.ini */
+        pjoin(p, s_config, f);
+        if (!put_copy(p, dir, f)) return false;
+    }
+    return true;
+}
+
+static void key_path(char *out) { pjoin(out, s_data, "steamgriddb.conf"); }
+bool set_key(const char *key)
+{
+    char p[LPATH], b[200], k[100];
+    while (isspace((unsigned char)*key)) key++;
+    size_t n = strcspn(key, " \t\r\n");
+    key_path(p);
+    if (!n) remove_file(p);
+    else {
+        if (n < 16 || n >= sizeof k) return false;
+        snprintf(k, sizeof k, "%.*s", (int)n, key);
+        if (!plain_name(k)) return false;
+        /* a curl config file, which keeps the key out of the list of running programs */
+        int m = snprintf(b, sizeof b, "header = \"Authorization: Bearer %s\"\n", k);
+        mode_t old = umask(077);
+        remove_file(p);
+        bool ok = write_file(p, b, (size_t)m);
+        umask(old);
+        if (!ok) return false;
+    }
+    lock();
+    s.has_key = n > 0;
+    unlock();
+    return true;
+}
+
+static const char *sgdb(void)
+{
+    const char *e = getenv("XBE_LAUNCHER_SGDB");  /* for tests */
+    return e && *e ? e : "https://www.steamgriddb.com/api/v2";
+}
+/* An answer of the API, malloc'd; NULL if it failed */
+static char *sgdb_get(const char *what)
+{
+    char url[600], conf[LPATH], out[LPATH];
+    snprintf(url, sizeof url, "%s%s", sgdb(), what);
+    key_path(conf);
+    pjoin(out, s_data, "cache/steamgriddb.json");
+    remove_file(out);
+    const char *argv[] = { "curl", "-fsS", "--connect-timeout", "15", "--max-time", "60", "-A", "xbe-recomp-linux-launcher",
+                           "-K", conf, "-o", out, "--", url, NULL };
+    if (run(argv, NULL, &s_cancel) != 0) return NULL;
+    char *j = read_file(out, NULL);
+    if (j && !js_true(js_get(j, "success"))) { free(j); j = NULL; }
+    return j;
+}
+
+static bool art_from_sgdb(const char *config, unsigned appid)
+{
+    static const struct { const char *kind, *what, *query; } art[] = {
+        { "p",     "grids",  "dimensions=600x900&" },
+        { "",      "grids",  "dimensions=920x430,460x215&" },
+        { "_hero", "heroes", "" },
+        { "_logo", "logos",  "" },
+        { "_icon", "icons",  "" },
+    };
+    char path[400], game[16] = "", to[LPATH], url[512];
+    int got = 0;
+    snprintf(game, sizeof game, "%.*s", (int)strspn(g_game.steamgriddb, "0123456789"), g_game.steamgriddb);
+    if (!game[0]) {
+        char esc[200] = "", *e = esc;
+        for (const char *c = g_game.name; *c && e < esc + sizeof esc - 4; c++)
+            e += isalnum((unsigned char)*c) ? sprintf(e, "%c", *c) : sprintf(e, "%%%02X", (unsigned char)*c);
+        snprintf(path, sizeof path, "/search/autocomplete/%s", esc);
+        char *j = sgdb_get(path);
+        if (!j) return false;
+        /* the game of that very name, not one merely like it */
+        for (const char *g = js_first(js_get(j, "data")); g && !game[0]; g = js_next(g)) {
+            char n[200];
+            if (js_str(js_get(g, "name"), n, sizeof n) && !strcasecmp(n, g_game.name))
+                snprintf(game, sizeof game, "%.0f", js_num(js_get(g, "id")));
+        }
+        free(j);
+        if (!game[0]) { logf_("SteamGridDB has no game called %s", g_game.name); return true; }
+    }
+    for (int i = 0; i < 5 && !s_cancel; i++) {
+        if (steam_art(config, appid, art[i].kind, to)) continue;
+        snprintf(path, sizeof path, "/%s/game/%s?%stypes=static&mimes=image/png%s&nsfw=false&humor=false", art[i].what, game,
+                 art[i].query, i < 3 ? ",image/jpeg" : "");
+        char *j = sgdb_get(path);
+        if (!j) return false;
+        const char *a = js_first(js_get(j, "data"));   /* the best liked first */
+        if (a && js_str(js_get(a, "url"), url, sizeof url)) {
+            const char *ext = strrchr(url, '.');
+            strncat(to, ext && !strcasecmp(ext, ".png") ? ".png" : ".jpg", sizeof to - strlen(to) - 1);
+            if (fetch(url, to, 0)) got++;
+        }
+        free(j);
+    }
+    logf_("%d pictures from SteamGridDB", got);
+    return true;
+}
+
+static bool do_steam(void)
+{
+    char config[LPATH], exe[LPATH], dir[LPATH], icon[LPATH];
+    unsigned appid = steam_appid(g_game.id);
+    bool art = true, key;
+    if (!steam_config_dir(config)) FAIL("Steam was not found, or nobody has signed in to it here yet.");
+    status("Adding %s to Steam", g_game.name);
+    if (!copy_launcher(exe, dir)) FAIL("The launcher could not be copied to %s.", dir);
+    SDL_LockMutex(s_mx);
+    key = s.has_key;
+    SDL_UnlockMutex(s_mx);
+    if (key) {
+        status("Getting artwork from SteamGridDB");
+        art = art_from_sgdb(config, appid);
+    }
+    if (s_cancel) return false;
+    if (!steam_art(config, appid, "_icon", icon)) icon[0] = 0;
+    if (!steam_add(config, appid, g_game.name, exe, dir, icon)) FAIL("Steam's list of games could not be changed. The Log page has the details.");
+    status(!art ? "Added to Steam, but SteamGridDB gave no artwork: is the key right? Restart Steam to see the game."
+                : "Added to Steam. Restart Steam to see it.");
     return true;
 }
 
@@ -624,6 +853,8 @@ static int job_thread(void *u)
                       status(ok ? "Ready" : "GitHub could not be reached."); break;
     case JOB_INSTALL: ok = do_install(); break;
     case JOB_PLAY:    ok = do_play(); break;
+    case JOB_MOVE:    ok = do_move(); break;
+    case JOB_STEAM:   ok = do_steam(); break;
     }
     if (s_cancel) status("Stopped");
     SDL_AtomicSet(&s_result, s_cancel ? 2 : ok);
@@ -687,7 +918,13 @@ bool launcher_init(char *err, size_t cap)
     strcpy(s.selected, "latest");
     read_ini(s_settings, setting_key);
     if (strcmp(s.selected, "latest") && !plain_name(s.selected)) strcpy(s.selected, "latest");
+    snprintf(s.install, sizeof s.install, "%s", s_install);
     read_installed();
-    logf_("%s: %s", g_game.name, s_dir);
+    logf_("%s: %s", g_game.name, s_install);
+    key_path(p);
+    s.has_key = is_file(p);
+    /* a newer download of the launcher takes the place of the copy Steam starts */
+    pjoin(p, s_dir, "launcher/launcher");
+    if (is_file(p)) { char exe[LPATH], dir[LPATH]; if (!copy_launcher(exe, dir)) logf_("The copy Steam starts could not be updated"); }
     return true;
 }

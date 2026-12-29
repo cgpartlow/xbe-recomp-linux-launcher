@@ -47,6 +47,8 @@ static int s_tab = TAB_PLAY;
 static State s;                       /* this frame's copy */
 static int s_show = 10;               /* how many GE-Proton releases the list shows */
 static bool s_play_pressed;
+static char s_path_edit[LPATH], s_key_edit[128];
+static bool s_key_bad;
 static float s_row = 34;              /* row height, from the font */
 static struct nk_color nkc(Colour c) { return nk_rgba(c.r, c.g, c.b, c.a); }
 #define C_OK   nkc(g_theme.good)
@@ -193,6 +195,49 @@ static void tab_play(struct nk_context *ctx)
         nk_layout_row_dynamic(ctx, s_row, 1);
         nk_label_colored(ctx, "GitHub could not be reached: showing what is known from before.", NK_TEXT_LEFT, C_BAD);
     }
+    spacer(ctx, 6);
+    nk_layout_row_dynamic(ctx, s_row, 1);
+    nk_label_colored(ctx, "Install folder", NK_TEXT_LEFT, C_HEAD);
+    nk_layout_row_begin(ctx, NK_DYNAMIC, s_row, 3);
+    nk_layout_row_push(ctx, 0.6f);
+    nk_flags ev = nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, s_path_edit, sizeof s_path_edit,
+                                                 nk_filter_default);
+    nk_layout_row_push(ctx, 0.2f);
+    bool differs = strcmp(s_path_edit, s.install) != 0;
+    if ((button(ctx, s.installed[0] ? "Move" : "Use", differs && !busy) || (ev & NK_EDIT_COMMITED)) && differs && !busy)
+        set_install(s_path_edit);
+    nk_layout_row_push(ctx, 0.2f);
+    if (button(ctx, "Choose...", !busy)) {
+        char p[LPATH];
+        if (pick_folder("Choose the install folder", s.install, p)) set_install(p);
+    }
+    nk_layout_row_end(ctx);
+
+    spacer(ctx, 6);
+    nk_layout_row_dynamic(ctx, s_row, 1);
+    nk_label_colored(ctx, "Steam", NK_TEXT_LEFT, C_HEAD);
+    nk_layout_row_dynamic(ctx, s_row, 1);
+    nk_label_colored(ctx, s_key_bad ? "That is not a SteamGridDB key." : s.has_key ? "Artwork comes from SteamGridDB, with your key."
+                     : "For artwork, give your free SteamGridDB key. It works without one too.", NK_TEXT_LEFT, s_key_bad ? C_BAD : C_DIM);
+    nk_layout_row_begin(ctx, NK_DYNAMIC, s_row, 3);
+    if (s.has_key) {
+        nk_layout_row_push(ctx, 0.3f);
+        if (button(ctx, "Forget key", !busy)) set_key("");
+    } else {
+        nk_layout_row_push(ctx, 0.6f);
+        ev = nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, s_key_edit, sizeof s_key_edit, nk_filter_ascii);
+        nk_layout_row_push(ctx, 0.2f);
+        if ((button(ctx, "Save key", s_key_edit[0] && !busy) || (ev & NK_EDIT_COMMITED)) && s_key_edit[0] && !busy) {
+            s_key_bad = !set_key(s_key_edit);
+            if (!s_key_bad) memset(s_key_edit, 0, sizeof s_key_edit);
+        }
+        nk_layout_row_push(ctx, 0.2f);
+        if (nk_button_label(ctx, "Get a key")) open_url("https://www.steamgriddb.com/profile/preferences/api");
+    }
+    nk_layout_row_end(ctx);
+    nk_layout_row_dynamic(ctx, s_row * 1.2f, 1);
+    if (button(ctx, "Add to Steam", !busy && s.installed[0])) job_start(JOB_STEAM);
+    scroll_region_mark(ctx);
 }
 
 static void tab_log(struct nk_context *ctx, float h)
@@ -359,11 +404,12 @@ static void draw(struct nk_context *ctx, const Places *p)
     nk_layout_space_end(ctx);
 }
 
-/* launcher --refresh | --install | --play: without the window, the log printed. For scripts and tests. */
+/* launcher --refresh | --install | --play ...: without the window, the log printed. For scripts and tests.
+ * JOB_NONE: follows one already started. */
 static int headless(int job)
 {
-    int shown = 0;
-    if (!job_start(job)) return 1;
+    static int shown;
+    if (job != JOB_NONE && !job_start(job)) return 1;
     for (;;) {
         bool busy = job_busy();
         const char **lines;
@@ -375,21 +421,23 @@ static int headless(int job)
         if (!busy) break;
         SDL_Delay(100);
     }
-    return job_result() == 1 ? 0 : 1;
+    return job_result() == 0 || job_result() == 2;
 }
 
 int main(int argc, char **argv)
 {
     int job = JOB_NONE;
     char err[LPATH + 200];
-    const char *proton = NULL;
+    const char *proton = NULL, *folder = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--refresh")) job = JOB_REFRESH;
         else if (!strcmp(argv[i], "--install")) job = JOB_INSTALL;
         else if (!strcmp(argv[i], "--play")) job = JOB_PLAY;
+        else if (!strcmp(argv[i], "--add-to-steam")) job = JOB_STEAM;
+        else if (!strcmp(argv[i], "--folder") && i + 1 < argc) { folder = argv[++i]; if (!job) job = JOB_MOVE; }
         else if (!strcmp(argv[i], "--proton") && i + 1 < argc) proton = argv[++i];
         else {
-            printf("Usage: %s [--proton latest|GE-ProtonX-Y] [--refresh | --install | --play]\n", argv[0]);
+            printf("Usage: %s [--proton latest|GE-ProtonX-Y] [--folder PATH] [--refresh | --install | --play | --add-to-steam]\n", argv[0]);
             return strcmp(argv[i], "--help") != 0;
         }
     }
@@ -407,8 +455,12 @@ int main(int argc, char **argv)
     }
     if (proton) set_selected(proton);
     if (job) {
-        if (job != JOB_REFRESH) headless(JOB_REFRESH);   /* offline: what is here may do */
-        int r = headless(job);
+        int r = 0;
+        if (folder) r = set_install(folder) ? headless(JOB_NONE) : headless(JOB_NONE) | 1;
+        if (!r && job != JOB_MOVE) {
+            if (job == JOB_INSTALL || job == JOB_PLAY) headless(JOB_REFRESH);   /* offline: what is here may do */
+            r = headless(job);
+        }
         SDL_Quit();
         return r;
     }
@@ -430,6 +482,7 @@ int main(int argc, char **argv)
     style(ctx, s_image != NULL);
 
     unsigned serial = 0;
+    char shown_path[LPATH] = "";
     bool running = true, hidden = false, first = true, play_next = false;
     job_start(JOB_REFRESH);
     while (running) {
@@ -538,6 +591,10 @@ int main(int argc, char **argv)
         if (first || state_serial() != serial) {
             serial = state_serial();
             state_get(&s);
+            if (strcmp(shown_path, s.install)) {
+                snprintf(shown_path, sizeof shown_path, "%s", s.install);
+                snprintf(s_path_edit, sizeof s_path_edit, "%s", s.install);
+            }
             first = false;
         }
 

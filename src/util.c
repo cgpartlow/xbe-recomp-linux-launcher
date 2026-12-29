@@ -183,12 +183,6 @@ void set_env(const char *k, const char *v)
     if (v) setenv(k, v, 1); else unsetenv(k);
 }
 
-int cpu_count(void)
-{
-    int n = SDL_GetCPUCount();
-    return n > 0 ? n : 2;
-}
-
 /* ======================================================================
  * the log
  * ==================================================================== */
@@ -414,3 +408,27 @@ void read_ini(const char *path, void (*cb)(const char *k, const char *v))
     }
     free(d);
 }
+
+bool pick_folder(const char *title, const char *start, char *out)
+{
+    const char *home = getenv("HOME");
+    char dir[LPATH + 2], got[LPATH * 2];
+    snprintf(dir, LPATH, "%s", start && *start ? start : home ? home : "/");
+    while (!is_dir(dir) && strrchr(dir, '/') > dir) *strrchr(dir, '/') = 0;   /* not made yet: the nearest that is */
+    const char *kd[] = { "kdialog", "--title", title, "--getexistingdirectory", dir, NULL };
+    char slash[LPATH + 4];
+    snprintf(slash, sizeof slash, "%s/", dir);
+    const char *ze[] = { "zenity", "--file-selection", "--directory", "--title", title, "--filename", slash, NULL };
+    const char *const *tries[] = { kd, ze };
+    for (int i = 0; i < 2; i++) {
+        int r = run_capture(tries[i], NULL, got, sizeof got);
+        /* the toolkit may print warnings of its own around the path */
+        for (char *l = strtok(got, "\n"); l; l = strtok(NULL, "\n"))
+            if (r == 0 && l[0] == '/' && is_dir(l)) { snprintf(out, LPATH, "%s", l); return true; }
+        if (r == 0 || r == 1) return false;      /* cancelled */
+    }
+    logf_("Neither kdialog nor zenity is here to choose a folder with: type it instead.");
+    return false;
+}
+
+void open_url(const char *url) { SDL_OpenURL(url); }

@@ -1,5 +1,5 @@
 """Runs the launcher without its window against a stand-in for GitHub, with a made-up port, GE-Proton and umu."""
-import hashlib, http.server, io, json, os, subprocess, sys, tarfile, tempfile, threading, unittest, zipfile
+import hashlib, http.server, io, json, os, struct, subprocess, sys, tarfile, tempfile, threading, unittest, zipfile
 from pathlib import Path
 
 LAUNCHER = Path(os.environ.get("LAUNCHER", Path(__file__).parent.parent / "build/launcher")).resolve()
@@ -23,6 +23,39 @@ def zipped(files):
     return b.getvalue()
 
 
+KEY = "0123456789abcdef0123456789abcdef"
+
+
+def vdf(b):
+    """shortcuts.vdf as dicts"""
+    at = 0
+    def text():
+        nonlocal at
+        end = b.index(0, at)
+        t, at = b[at:end].decode(), end + 1
+        return t
+    def group():
+        nonlocal at
+        out = {}
+        while b[at] != 8:
+            kind = b[at]
+            at += 1
+            name = text()
+            if kind == 0:
+                out[name] = group()
+            elif kind == 1:
+                out[name] = text()
+            else:
+                assert kind == 2, kind
+                out[name] = struct.unpack_from("<I", b, at)[0]
+                at += 4
+        at += 1
+        return out
+    out = group()
+    assert at == len(b)
+    return out["shortcuts"]
+
+
 UMU = b"""#!/bin/sh
 { echo "exe=$1"; echo "proton=$PROTONPATH"; echo "prefix=$WINEPREFIX"; echo "id=$GAMEID"; echo "cwd=$PWD"
   echo "extra=$EXTRA"; ls assets; } > "$HOME/ran"
@@ -36,6 +69,8 @@ class GitHub(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path, _, query = self.path.partition("?")
         GitHub.hits.append(self.path)
+        if path.startswith("/sgdb/"):
+            return self.sgdb(path[5:], query)
         if path.startswith("/repos/"):
             q = dict(p.split("=") for p in query.split("&"))
             n, page = int(q["per_page"]), int(q["page"])
@@ -44,6 +79,21 @@ class GitHub(http.server.BaseHTTPRequestHandler):
             body = self.files[path]
         else:
             return self.send_error(404)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def sgdb(self, path, query):
+        if self.headers.get("Authorization") != "Bearer " + KEY:
+            return self.send_error(401)
+        host = "http://" + self.headers["Host"]
+        if path.startswith("/search/"):
+            data = [{"id": 1, "name": "Test Game 2"}, {"id": 77, "name": "Test Game"}]
+        else:
+            kind = path.split("/")[1]
+            data = [{"id": 5, "url": f"{host}/art/{kind}.{'jpg' if kind == 'heroes' else 'png'}"}] if path.endswith("/game/77") else []
+        body = json.dumps({"success": True, "data": data}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -98,7 +148,7 @@ class Launcher(unittest.TestCase):
             "Test.exe": body, "version.txt": tag[1:].encode(), "assets/": b"", "shaders.list": body, "sub/x.dll": body})}, **more)
 
     def run_it(self, *args, code=0, **env):
-        e = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home), "XBE_LAUNCHER_API": self.url,
+        e = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home), "XBE_LAUNCHER_API": self.url, "XBE_LAUNCHER_SGDB": self.url + "/sgdb",
              "XBE_LAUNCHER_GAME": str(self.ini), **env}
         r = subprocess.run([LAUNCHER, *args], env=e, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
@@ -182,6 +232,105 @@ class Launcher(unittest.TestCase):
     def test_crash_is_reported(self):
         self.run_it("--install")
         self.assertIn("error (3)", self.run_it("--play", code=1, GAME_EXIT="3"))
+
+    def test_install_folder(self):
+        games = self.home / "My Games"
+        games.mkdir()
+        (games / "something else").write_text("")
+        self.run_it("--folder", str(games), "--install")
+        there = games / "Test"                         # one of its own, as the folder is in use
+        self.assertTrue((there / "Test.exe").exists())
+        self.assertFalse(self.game.exists())
+        (there / "save").write_text("mine")
+        self.run_it("--folder", "~/new/place")
+        self.assertEqual((self.home / "new/place/save").read_text(), "mine")
+        self.assertFalse(there.exists())
+        self.run_it("--play")
+        self.assertEqual(self.ran()["exe"], str(self.home / "new/place/Test.exe"))
+
+    def test_move_to_another_disk(self):
+        self.run_it("--install")
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as other:
+            self.assertNotEqual(os.stat(other).st_dev, os.stat(self.home).st_dev)
+            self.run_it("--folder", other + "/a/b")
+            self.assertTrue(Path(other, "a/b/Test.exe").exists())
+            self.assertFalse(self.game.exists())
+
+    def test_bad_folders(self):
+        self.run_it("--install")
+        for bad in ("relative", str(self.game / "inside"), "/proc/nothing"):
+            self.run_it("--folder", bad, code=1)
+            self.assertTrue((self.game / "Test.exe").exists(), bad)
+
+    def steam(self, *shortcuts):
+        old, now = (self.home / f".local/share/Steam/userdata/{n}/config" for n in (111, 222))
+        for i, d in enumerate((old, now)):
+            d.mkdir(parents=True)
+            (d / "localconfig.vdf").write_text("")
+            os.utime(d / "localconfig.vdf", (1000 + i, 1000 + i))
+        return now
+
+    def test_add_to_steam(self):
+        config = self.steam()
+        other = (b"\0" + b"0\0" + b"\2appid\0" + struct.pack("<I", 0x90000001) + b"\1AppName\0Other\0\1LaunchOptions\0-x\0"
+                 b"\0tags\0\x010\0fav\0\x08\x08")
+        before = b"\0shortcuts\0" + other + b"\x08\x08"
+        (config / "shortcuts.vdf").write_bytes(before)
+        self.run_it("--install")
+        self.run_it("--add-to-steam")
+        v = vdf((config / "shortcuts.vdf").read_bytes())
+        self.assertEqual((config / "shortcuts.vdf.bak").read_bytes(), before)
+        self.assertEqual(v["0"], {"appid": 0x90000001, "AppName": "Other", "LaunchOptions": "-x", "tags": {"0": "fav"}})
+        self.assertEqual(v["1"]["AppName"], "Test Game")
+        self.assertTrue(v["1"]["appid"] & 0x80000000)
+        exe = Path(v["1"]["Exe"].strip('"'))
+        self.assertTrue(os.access(exe, os.X_OK))
+        self.assertEqual((exe.parent / "game.ini").read_text(), self.ini.read_text())
+        self.assertFalse(any("/sgdb/" in h for h in GitHub.hits))
+        # again: no second entry, and the player's launch options stay
+        b = (config / "shortcuts.vdf").read_bytes()
+        i = b.rindex(b"LaunchOptions\0") + 14
+        (config / "shortcuts.vdf").write_bytes(b[:i] + b"A=1 %command%" + b[i:])
+        self.run_it("--add-to-steam")
+        v = vdf((config / "shortcuts.vdf").read_bytes())
+        self.assertEqual((len(v), v["1"]["LaunchOptions"]), (2, "A=1 %command%"))
+        # the copy Steam starts works by itself
+        self.run_it("--play", XBE_LAUNCHER_GAME=str(exe.parent / "game.ini"))
+
+    def test_steam_artwork(self):
+        config = self.steam()
+        for kind, ext in (("grids", "png"), ("heroes", "jpg"), ("logos", "png"), ("icons", "png")):
+            GitHub.files[f"/art/{kind}.{ext}"] = kind.encode()
+        self.run_it("--install")
+        key = self.data / "steamgriddb.conf"
+        key.write_text(f'header = "Authorization: Bearer {KEY}"\n')
+        self.run_it("--add-to-steam")
+        v = vdf((config / "shortcuts.vdf").read_bytes())["0"]
+        n = v["appid"]
+        self.assertEqual(sorted(p.name for p in (config / "grid").iterdir()),
+                         sorted([f"{n}.png", f"{n}p.png", f"{n}_hero.jpg", f"{n}_logo.png", f"{n}_icon.png"]))
+        self.assertEqual(v["icon"], str(config / f"grid/{n}_icon.png"))
+        # the player's own picture stays
+        (config / f"grid/{n}p.png").write_text("mine")
+        self.run_it("--add-to-steam")
+        self.assertEqual((config / f"grid/{n}p.png").read_text(), "mine")
+        # a wrong key still adds the game
+        for p in (config / "grid").iterdir():
+            p.unlink()
+        key.write_text('header = "Authorization: Bearer wrong"\n')
+        self.assertIn("is the key right", self.run_it("--add-to-steam"))
+
+    def test_strange_shortcuts_are_left_alone(self):
+        config = self.steam()
+        for bad in (b"\0shortcuts\0\x000\0\x01cut", b"something else entirely", b"\0shortcuts\0\x000\0\x63odd\0\x08\x08\x08"):
+            (config / "shortcuts.vdf").write_bytes(bad)
+            self.run_it("--install")
+            self.run_it("--add-to-steam", code=1)
+            self.assertEqual((config / "shortcuts.vdf").read_bytes(), bad)
+
+    def test_no_steam(self):
+        self.run_it("--install")
+        self.assertIn("Steam was not found", self.run_it("--add-to-steam", code=1))
 
     def test_package(self):
         port = self.home / "port"

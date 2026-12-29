@@ -46,7 +46,9 @@ int   run(const char *const *argv, const char *cwd, volatile int *cancel);
 int   run_capture(const char *const *argv, const char *cwd, char *out, size_t cap);
 /* run leaves Steam's overlay and library path in place (for the game, not for tools) */
 extern bool run_keep_overlay;
-int   cpu_count(void);
 
 /* "key = value" lines; # and ; start a comment */
 void  read_ini(const char *path, void (*cb)(const char *k, const char *v));
+/* A folder chooser, kdialog or zenity. False if cancelled or neither is there. */
+bool  pick_folder(const char *title, const char *start, char *out);
+void  open_url(const char *url);
