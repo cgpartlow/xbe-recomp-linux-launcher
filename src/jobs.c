@@ -1161,8 +1161,8 @@ static bool do_unshortcut(void)
 /* The player's own in a port's folder, as the XBE Recomp runtime names them: the game's files, saves, settings, music */
 static bool players_own(const char *name)
 {
-    static const char *const own[] = { "assets", "hdd", "settings.toml", "soundtracks", "textures" };
-    for (int i = 0; i < 5; i++) if (!strcasecmp(name, own[i])) return true;
+    static const char *const own[] = { "assets", "saves", "hdd", "settings.toml", "soundtracks", "textures" };
+    for (size_t i = 0; i < sizeof own / sizeof *own; i++) if (!strcasecmp(name, own[i])) return true;
     return false;
 }
 static bool s_un_ok, s_un_all, s_un_own;

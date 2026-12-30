@@ -417,7 +417,7 @@ class Launcher(unittest.TestCase):
         self.assertFalse((self.data / "games/test/launcher").exists())
         self.assertTrue((self.game / "Test.exe").exists())
 
-    PLAYERS = ["assets/game.iso", "hdd/save", "settings.toml", "textures/mine/b.png"]
+    PLAYERS = ["assets/game.iso", "hdd/save", "saves/UDATA/save", "settings.toml", "textures/mine/b.png"]
 
     def files_in(self, folder):
         return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
@@ -462,6 +462,11 @@ class Launcher(unittest.TestCase):
         (self.game / "launcher-files.txt").unlink()
         self.run_it("--uninstall")
         self.assertFalse(self.game.exists())                              # and no empty folder stays
+        self.run_it("--install")
+        self.fill(self.game)
+        (self.game / "launcher-files.txt").unlink()
+        self.run_it("--uninstall")
+        self.assertEqual(self.files_in(self.game), self.PLAYERS)
 
     def test_what_proton_leaves_running(self):
         """a helper that stays after the game keeps neither the launcher waiting nor the next start"""
