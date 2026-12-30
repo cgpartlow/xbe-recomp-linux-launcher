@@ -60,7 +60,7 @@ The font and pictures can be elsewhere in the port's repository, such as `../fon
 
 The download has the launcher and a folder, `data`, with all the rest. [Gunvalkyrie's](https://github.com/cgpartlow/Gunvalkyrie-XBERecomp/tree/main/linux) theme uses all of this.
 
-**3. The download.** This workflow in the port's repository, `.github/workflows/linux.yml`, makes `<Game>-XBERecomp-Linux.tar.gz` and attaches it to each release as it is published:
+**3. The download.** This workflow in the port's repository, `.github/workflows/linux.yml`, makes `<Game>-XBERecomp-Linux-Proton.tar.gz` and attaches it to each release as it is published:
 
 ```yaml
 name: linux

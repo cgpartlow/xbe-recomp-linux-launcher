@@ -19,7 +19,7 @@ jobs:
       - run: launcher/package.sh "port/$FOLDER"
         env: { FOLDER: "${{ inputs.folder }}" }
       - uses: actions/upload-artifact@v4
-        with: { name: linux-download, path: "*-Linux.tar.gz" }
+        with: { name: linux-download, path: "*-Linux-Proton.tar.gz" }
       - if: github.event_name == 'release'
-        run: gh release upload "$TAG" ./*-Linux.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" ./*-Linux-Proton.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
         env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.event.release.tag_name }}" }

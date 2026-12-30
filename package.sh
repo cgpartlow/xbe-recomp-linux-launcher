@@ -9,7 +9,7 @@ get() { sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -1 | 
 [ -f "$dir/game.ini" ] || { echo "$dir has no game.ini" >&2; exit 1; }
 exe=$(get "$dir/game.ini" exe); name=${exe%.exe}
 [ -n "$name" ] || { echo "$dir/game.ini names no exe" >&2; exit 1; }
-out=${2:-$name-XBERecomp-Linux.tar.gz}
+out=${2:-$name-XBERecomp-Linux-Proton.tar.gz}
 bin=${3:-$here/build/launcher}
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 to=$work/$name/data; mkdir -p "$to"              # beside the launcher there is only this, and its log once it has run
