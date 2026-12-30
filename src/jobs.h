@@ -30,6 +30,7 @@ typedef struct {
     char latest[64];               /* what latest means now */
     char install[LPATH];           /* the folder the port is or will be in */
     bool steam, in_steam;          /* Steam is here; the game is in its library */
+    bool steam_window;             /* what Steam starts, or will: the launcher's window, else the game at once */
     bool shortcut;                 /* on the desktop or in the menu */
     bool open;                     /* the game is running, though this launcher isn't waiting for it */
     bool has_key;                  /* the player gave a SteamGridDB key */
@@ -44,12 +45,13 @@ bool makes_art(void);               /* the port makes its own Steam artwork: a k
 bool set_key(const char *key);      /* SteamGridDB's, kept for every port; "" forgets it. False if it can't be one */
 /* Where the port is to be. A folder with other things in it gets one of its own inside. An installed port moves there. */
 bool set_install(const char *path);
+void set_steam_start(bool window);  /* State.steam_window; changed in Steam at once if the game is there */
 void look_for_game(void);           /* brings State.open up to date */
 const char *config_dir(void);       /* the folder game.ini is in */
 const char *log_path(void);
 
-enum { JOB_NONE, JOB_REFRESH, JOB_MORE, JOB_INSTALL, JOB_PLAY, JOB_MOVE, JOB_STEAM, JOB_UNSTEAM, JOB_UNINSTALL, JOB_STOP,
-       JOB_SHORTCUT, JOB_UNSHORTCUT, JOB_START };   /* JOB_START: plays with what is here, for the shortcut */
+enum { JOB_NONE, JOB_REFRESH, JOB_MORE, JOB_INSTALL, JOB_PLAY, JOB_MOVE, JOB_STEAM, JOB_STEAM_START, JOB_UNSTEAM, JOB_UNINSTALL,
+       JOB_STOP, JOB_SHORTCUT, JOB_UNSHORTCUT, JOB_START };   /* JOB_START: plays with what is here, for Steam and the shortcut */
 bool job_start(int job);
 bool job_busy(void);
 int  job_current(void);

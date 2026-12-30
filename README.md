@@ -10,7 +10,7 @@ It holds nothing about any one game. Each port brings it in with a small `game.i
 - **Install folder**: anywhere the player likes. A folder with other things in it gets one inside for the game. An installed game is moved, saves and all.
 - **Desktop shortcut**: starts the game without the launcher's window or Steam, from the desktop and the menu. It uses the GE-Proton that is there and downloads nothing.
 - **Uninstall**: takes the port and its Wine prefix away: what the launcher put in the folder (`launcher-files.txt` there lists it) and what the port makes. Saves, settings, the game's files and the player's own textures and music stay for the next time, and so does anything else in the folder. GE-Proton stays too, as other ports use it.
-- **Steam** page. **Add to Steam** puts the game in the Steam library, for Game Mode. A port can make its own artwork. With a [SteamGridDB](https://www.steamgriddb.com) key, it gets artwork too. Steam has to be restarted to see it. **Remove from Steam** takes the game out again, with the pictures the launcher put there.
+- **Steam** page. **Add to Steam** puts the game in the Steam library, for Game Mode. Under **Steam starts** the player chooses what it opens: **The game** at once (the default, and the same as the shortcut), or **This launcher** first. A port can make its own artwork. With a [SteamGridDB](https://www.steamgriddb.com) key, it gets artwork too. Steam has to be restarted to see it. **Remove from Steam** takes the game out again, with the pictures the launcher put there.
 - **Install**, **Play**, **Update**, and a **Log** page. A controller works all of it.
 
 The window steps aside while the game runs, and comes back with the log if the game fails. What Proton leaves running is ended after the game, so that it can be played again. A game that is still running, from another launcher or because it never ended, can be closed from the window.
@@ -60,7 +60,7 @@ The font and pictures can be elsewhere in the port's repository, such as `../fon
 
 The download has the launcher and a folder, `data`, with all the rest. [Gunvalkyrie's](https://github.com/cgpartlow/Gunvalkyrie-XBERecomp/tree/main/linux) theme uses all of this.
 
-**3. The download.** This workflow in the port's repository, `.github/workflows/linux.yml`, makes `<Game>-XBERecomp-Linux.tar.gz` and attaches it to each release as it is published:
+**3. The download.** This workflow in the port's repository, `.github/workflows/linux.yml`, makes `<Game>-XBERecomp-Linux-Proton.tar.gz` and attaches it to each release as it is published:
 
 ```yaml
 name: linux
@@ -90,7 +90,7 @@ In `~/.local/share/xbe-recomp` (or under `$XDG_DATA_HOME`):
 | `proton/`, `umu/` | GE-Proton versions and [umu](https://github.com/Open-Wine-Components/umu-launcher), shared by every port. umu runs Proton without Steam; the system's own is used if it has one |
 | `games/<id>/game` | The port, with its settings and saves, unless the player chose another folder |
 | `games/<id>/prefix` | Its Wine prefix |
-| `games/<id>/launcher` | The copy of the launcher that Steam and the shortcut start. A newer download brings it up to date when it is opened |
+| `games/<id>/launcher` | The copy of the launcher that Steam and the shortcut start; `start` in it goes straight into the game. A newer download brings it up to date when it is opened |
 | `steamgriddb.conf` | The player's SteamGridDB key, readable by them alone, for every port |
 | `games/<id>/launcher.log` | The log of that copy's last run. The launcher the player unpacked has its log beside it |
 
@@ -115,7 +115,7 @@ The launcher has nothing to do with the player's game files: the port finds and 
 
 `make` (needs a C compiler and SDL2's headers), then `make test`. The tests need Python 3 and use a stand-in for GitHub and Proton.
 
-Without the window: `launcher [--proton latest|GE-ProtonX-Y] [--folder PATH] --refresh | --install | --play | --uninstall | --add-to-steam | --remove-from-steam | --create-shortcut | --remove-shortcut | --start`. `--start` is the shortcut's: it plays with what is there, and shows a message if it can't.
+Without the window: `launcher [--proton latest|GE-ProtonX-Y] [--folder PATH] --refresh | --install | --play | --uninstall | --add-to-steam | --remove-from-steam | --steam-starts game|launcher | --create-shortcut | --remove-shortcut | --start`. `--start` is Steam's and the shortcut's: it plays with what is there, and shows a message if it can't.
 
 ## Credits
 

@@ -105,11 +105,12 @@ static void put_int(Buf *b, const char *k, uint32_t v)
 }
 
 /* The list without the game, and with it again if there is a name. found: whether it was there; with only that asked
- * (look), nothing is written. */
+ * (look), nothing is written. was: the program its entry had. */
 static bool edit(const char *config, unsigned appid, const char *name, const char *exe, const char *dir, const char *icon,
-                 bool look, bool *found)
+                 bool look, bool *found, char *was)
 {
     *found = false;
+    if (was) was[0] = 0;
     char path[LPATH], bak[LPATH + 8], tmp[LPATH + 8], qexe[LPATH + 4], qdir[LPATH + 4], num[16];
     static const char head[] = "\0shortcuts";
     size_t len = 0;
@@ -133,7 +134,7 @@ static bool edit(const char *config, unsigned appid, const char *name, const cha
             if (t == 8) break;
             const unsigned char *body;
             bool ours = false;
-            const char *opt = "", *tg = NULL;
+            const char *opt = "", *tg = NULL, *ex = "";
             size_t tn = 0;
             uint32_t pl = 0;
             if (t != 0 || !name_of(&c)) { ok = false; break; }
@@ -149,10 +150,15 @@ static bool edit(const char *config, unsigned appid, const char *name, const cha
                 if (ft == 2 && !strcasecmp(k, "appid") && x == appid) ours = true;
                 if (ft == 2 && !strcasecmp(k, "LastPlayTime")) pl = x;
                 if (ft == 1 && !strcasecmp(k, "LaunchOptions")) opt = (const char *)v;
+                if (ft == 1 && !strcasecmp(k, "Exe")) ex = (const char *)v;
                 if (ft == 0 && !strcasecmp(k, "tags")) { tg = (const char *)v; tn = (size_t)(c.p - v); }
             }
             if (!ok) break;
-            if (ours) { *found = true; options = opt; tags = tg; tags_n = tn; played = pl; continue; }
+            if (ours) {
+                *found = true; options = opt; tags = tg; tags_n = tn; played = pl;
+                if (was) snprintf(was, LPATH, "%.*s", (int)strcspn(ex + (*ex == '"'), "\""), ex + (*ex == '"'));
+                continue;
+            }
             snprintf(num, sizeof num, "%d", count++);
             put_key(&o, 0, num);
             put(&o, body, (size_t)(c.p - body));
@@ -204,17 +210,17 @@ write:
 bool steam_add(const char *config, unsigned appid, const char *name, const char *exe, const char *dir, const char *icon)
 {
     bool found;
-    return edit(config, appid, name, exe, dir, icon, false, &found);
+    return edit(config, appid, name, exe, dir, icon, false, &found, NULL);
 }
 bool steam_remove(const char *config, unsigned appid)
 {
     bool found;
-    return edit(config, appid, NULL, NULL, NULL, NULL, false, &found);
+    return edit(config, appid, NULL, NULL, NULL, NULL, false, &found, NULL);
 }
-bool steam_has(const char *config, unsigned appid)
+bool steam_has(const char *config, unsigned appid, char *exe)
 {
     bool found;
-    return edit(config, appid, NULL, NULL, NULL, NULL, true, &found) && found;
+    return edit(config, appid, NULL, NULL, NULL, NULL, true, &found, exe) && found;
 }
 
 bool steam_art(const char *config, unsigned appid, const char *kind, char *out)

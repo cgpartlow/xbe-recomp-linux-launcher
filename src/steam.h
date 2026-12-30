@@ -12,7 +12,8 @@ unsigned steam_appid(const char *id);
 bool steam_add(const char *config, unsigned appid, const char *name, const char *exe, const char *dir, const char *icon);
 /* Takes it out again; true if it wasn't there */
 bool steam_remove(const char *config, unsigned appid);
-bool steam_has(const char *config, unsigned appid);
+/* exe (may be NULL): the program its entry starts, "" if it isn't there */
+bool steam_has(const char *config, unsigned appid, char *exe);
 /* Where one of a game's pictures goes, without its extension. kind: "p" (portrait), "" (wide), "_hero", "_logo",
  * "_icon". True if there is one already: put there by the player or before. */
 bool steam_art(const char *config, unsigned appid, const char *kind, char *out);

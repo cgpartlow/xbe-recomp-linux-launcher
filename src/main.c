@@ -1,5 +1,6 @@
 /* The launcher's window: pick a GE-Proton, install, play. Drawn with Nuklear on SDL2.
  * What it says about the game comes from game.ini (jobs.c), how it looks from theme.ini (theme.c). */
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -393,6 +394,17 @@ static void tab_steam(struct nk_context *ctx)
     }
     spacer(ctx, 6);
     nk_layout_row_dynamic(ctx, s_row, 1);
+    nk_label_colored(ctx, "Steam starts", NK_TEXT_LEFT, C_HEAD);
+    nk_layout_row_dynamic(ctx, s_row, 2);
+    if (busy) nk_widget_disable_begin(ctx);
+    if (option(ctx, "The game", !s.steam_window) && s.steam_window) set_steam_start(false);
+    if (option(ctx, "This launcher", s.steam_window) && !s.steam_window) set_steam_start(true);
+    if (busy) nk_widget_disable_end(ctx);
+    nk_layout_row_dynamic(ctx, s_row, 1);
+    nk_label_colored(ctx, s.steam_window ? "Opens this window first, to update or change GE-Proton before you play."
+                     : "Goes straight into the game. To change GE-Proton, open this launcher yourself.", NK_TEXT_LEFT, C_DIM);
+    spacer(ctx, 6);
+    nk_layout_row_dynamic(ctx, s_row, 1);
     nk_label_colored(ctx, "Artwork", NK_TEXT_LEFT, C_HEAD);
     key_row(ctx, busy);
     scroll_region_mark(ctx);
@@ -608,6 +620,9 @@ static void draw(struct nk_context *ctx, const Places *p)
 
 /* launcher --refresh | --install | --play ...: without the window, the log printed. For scripts and tests.
  * JOB_NONE: follows one already started. */
+static volatile sig_atomic_t s_asked_to_end;
+static void on_end(int sig) { (void)sig; s_asked_to_end = 1; }
+
 static int headless(int job)
 {
     static int shown;
@@ -615,6 +630,7 @@ static int headless(int job)
     for (;;) {
         bool busy = job_busy();
         const char **lines;
+        if (busy && s_asked_to_end) job_cancel();
         int n = log_lock(&lines);
         if (n < shown) shown = 0;
         for (; shown < (busy ? n - 1 : n); shown++) printf("%s\n", lines[shown]);
@@ -630,7 +646,7 @@ int main(int argc, char **argv)
 {
     int job = JOB_NONE;
     char err[LPATH + 200];
-    const char *proton = NULL, *folder = NULL;
+    const char *proton = NULL, *folder = NULL, *steam_starts = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--refresh")) job = JOB_REFRESH;
         else if (!strcmp(argv[i], "--install")) job = JOB_INSTALL;
@@ -640,13 +656,15 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--uninstall")) job = JOB_UNINSTALL;
         else if (!strcmp(argv[i], "--create-shortcut")) job = JOB_SHORTCUT;
         else if (!strcmp(argv[i], "--remove-shortcut")) job = JOB_UNSHORTCUT;
-        else if (!strcmp(argv[i], "--start")) job = JOB_START;       /* what the shortcut does */
+        else if (!strcmp(argv[i], "--start")) job = JOB_START;       /* what Steam and the shortcut do */
+        else if (!strcmp(argv[i], "--steam-starts") && i + 1 < argc && (!strcmp(argv[i + 1], "game") || !strcmp(argv[i + 1], "launcher")))
+            { steam_starts = argv[++i]; job = JOB_STEAM; }
         else if (!strcmp(argv[i], "--folder") && i + 1 < argc) { folder = argv[++i]; if (!job) job = JOB_MOVE; }
         else if (!strcmp(argv[i], "--proton") && i + 1 < argc) proton = argv[++i];
         else {
             printf("Usage: %s [--proton latest|GE-ProtonX-Y] [--folder PATH] "
                    "[--refresh | --install | --play | --uninstall | --add-to-steam | --remove-from-steam | "
-                   "--create-shortcut | --remove-shortcut | --start]\n", argv[0]);
+                   "--steam-starts game|launcher | --create-shortcut | --remove-shortcut | --start]\n", argv[0]);
             return strcmp(argv[i], "--help") != 0;
         }
     }
@@ -665,11 +683,20 @@ int main(int argc, char **argv)
     if (proton) set_selected(proton);
     if (job) {
         int r = 0;
+        if (steam_starts) {
+            set_steam_start(!strcmp(steam_starts, "launcher"));
+            if (job_busy()) { r = headless(JOB_NONE); SDL_Quit(); return r; }   /* it is in Steam: that was all */
+        }
         if (folder) r = set_install(folder) ? headless(JOB_NONE) : headless(JOB_NONE) | 1;
         if (!r && job != JOB_MOVE) {
+            if (job == JOB_START || job == JOB_PLAY) {   /* Steam's Exit game, say: the game is closed with it */
+                signal(SIGTERM, on_end);
+                signal(SIGINT, on_end);
+                signal(SIGHUP, on_end);
+            }
             if (job == JOB_INSTALL || job == JOB_PLAY) headless(JOB_REFRESH);   /* offline: what is here may do */
             r = headless(job);
-            if (r && job == JOB_START) {         /* nobody sees what it prints */
+            if (r && job == JOB_START && !s_asked_to_end) {   /* nobody sees what it prints */
                 char t[600];
                 job_status(t, sizeof t);
                 SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_game.name, t, NULL);
